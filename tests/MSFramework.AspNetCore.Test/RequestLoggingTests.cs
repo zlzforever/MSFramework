@@ -25,17 +25,21 @@ public class RequestLoggingTests
     [InlineData("?flag&&token&%71=a+b%26c%3D&empty=&")]
     public void Redaction_ReusesUnchangedQuery(string query)
     {
-        var request = new DefaultHttpContext().Request;
+        var request = new DefaultHttpContext { RequestServices = HostRequestServices }.Request;
         request.QueryString = new QueryString(query);
 
         Assert.Same(query, request.GetRedactedQueryString());
     }
 
-    /// <summary>无 DI 时仍使用默认规则，只替换敏感值，保留原始编码、顺序和空分隔段。</summary>
+    /// <summary>模拟宿主注入的请求容器：选项未注册时 GetService 返回 null，走默认敏感词。</summary>
+    private static readonly ServiceProvider HostRequestServices =
+        new ServiceCollection().BuildServiceProvider();
+
+    /// <summary>选项未注册时仍使用默认规则，只替换敏感值，保留原始编码、顺序和空分隔段。</summary>
     [Fact]
-    public void Redaction_ReplacesOnlySensitiveValuesWithoutServices()
+    public void Redaction_ReplacesOnlySensitiveValues_WhenOptionsNotRegistered()
     {
-        var request = new DefaultHttpContext().Request;
+        var request = new DefaultHttpContext { RequestServices = HostRequestServices }.Request;
         request.QueryString = new QueryString(
             "?token=&&id=1&ACCESS%5fKey=%61bcdefgh%69&flag&id=2&q=a+b%26c%3D&token=x=y&api-key=%61bcdefgh&");
 
@@ -65,7 +69,7 @@ public class RequestLoggingTests
     [Fact]
     public void ExceptionFilter_RedactsUrlWithoutChangingRequest()
     {
-        var http = new DefaultHttpContext();
+        var http = new DefaultHttpContext { RequestServices = HostRequestServices };
         http.Request.Scheme = "https";
         http.Request.Host = new HostString("example.test");
         http.Request.Path = "/orders";

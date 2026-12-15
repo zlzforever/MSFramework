@@ -32,10 +32,11 @@ internal static class RequestLoggingExtensions
             return string.Empty;
         }
 
-        // RequestServices 可能为 null（裸 HttpContext / 无 DI 宿主）：回退到默认敏感词配置，
-        // 脱敏日志链路不得因宿主未注册服务而中断
+        // 与框架其他管线组件（UnitOfWork、AuditAttribute）一致按“宿主保证可用”使用：
+        // 管线内 RequestServices 必然已注入；未注册 IOptions<RequestLoggingOptions>
+        // 时 GetService 返回 null，回退默认敏感词配置
         var options = request.HttpContext.RequestServices
-                      ?.GetService<IOptions<RequestLoggingOptions>>()?.Value
+                      .GetService<IOptions<RequestLoggingOptions>>()?.Value
                       ?? DefaultOptions;
         var keywords = options.SensitiveKeywords;
         var body = query.AsSpan(1);

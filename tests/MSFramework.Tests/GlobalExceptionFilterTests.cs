@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -318,7 +319,12 @@ public class GlobalExceptionFilterTests
     /// <returns>异常上下文</returns>
     private static ExceptionContext CreateExceptionContext(Exception exception, string traceIdentifier = "trace-123")
     {
-        var httpContext = new DefaultHttpContext { TraceIdentifier = traceIdentifier };
+        // 与生产一致：宿主在管线开始前注入 RequestServices（空容器即可满足过滤器需要）
+        var httpContext = new DefaultHttpContext
+        {
+            TraceIdentifier = traceIdentifier,
+            RequestServices = new ServiceCollection().BuildServiceProvider()
+        };
         httpContext.Request.Path = "/test";
         return new ExceptionContext(
             new ActionContext(httpContext, new RouteData(), new ActionDescriptor()),
