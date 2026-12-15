@@ -62,6 +62,9 @@ public class EventBusImplTests
     {
         public static readonly StringBuilder Output = new();
         public int Order { get; set; }
+
+        public TaskCompletionSource Processed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     public class SingleHandlerEventHandler : IEventHandler<Event1>
@@ -69,6 +72,7 @@ public class EventBusImplTests
         public Task HandleAsync(Event1 @event, CancellationToken cancellationToken)
         {
             Event1.Output.Append(@event.Order).Append(", ");
+            @event.Processed.TrySetResult();
             return Task.CompletedTask;
         }
 
@@ -92,10 +96,15 @@ public class EventBusImplTests
 
             var eventBus = provider.GetRequiredService<IEventPublisher>();
 
-            await eventBus.PublishAsync(new Event1 { Order = 1 });
-            Thread.Sleep(100);
-            await eventBus.PublishAsync(new Event1 { Order = 2 });
-            Thread.Sleep(100);
+            var first = new Event1 { Order = 1 };
+            await eventBus.PublishAsync(first);
+            // 发布只是入队，后台服务异步消费：以处理器完成信号做确定性等待，不依赖固定 sleep
+            await first.Processed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var second = new Event1 { Order = 2 };
+            await eventBus.PublishAsync(second);
+            await second.Processed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
             Assert.Equal("1, 2, ", Event1.Output.ToString());
         }
     }
@@ -117,6 +126,20 @@ public class EventBusImplTests
     {
         public static readonly StringBuilder Output = new();
         public int Order { get; set; }
+
+        private int _handledCount;
+
+        public TaskCompletionSource FullyProcessed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>两个处理器都完成后才触发完成信号，避免单处理器完成导致断言过早。</summary>
+        public void MarkHandled()
+        {
+            if (Interlocked.Increment(ref _handledCount) == 2)
+            {
+                FullyProcessed.TrySetResult();
+            }
+        }
     }
 
     public class EventHandler31 : IEventHandler<Event3>
@@ -128,6 +151,7 @@ public class EventBusImplTests
                 Event3.Output.Append(@event.Order).Append(", ");
             }
 
+            @event.MarkHandled();
             return Task.CompletedTask;
         }
 
@@ -145,6 +169,7 @@ public class EventBusImplTests
                 Event3.Output.Append(@event.Order).Append(", ");
             }
 
+            @event.MarkHandled();
             return Task.CompletedTask;
         }
 
@@ -163,14 +188,15 @@ public class EventBusImplTests
             var provider = host.Provider;
 
             var eventBus = provider.GetRequiredService<IEventPublisher>();
-            await eventBus.PublishAsync(new Event3 { Order = 1 });
-            Thread.Sleep(100);
-            await eventBus.PublishAsync(new Event3 { Order = 2 });
-            Thread.Sleep(100);
-            Assert.Equal("1, 1, 2, 2, ", Event3.Output.ToString());
+            var first = new Event3 { Order = 1 };
+            await eventBus.PublishAsync(first);
+            await first.FullyProcessed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("1, 1, ", Event3.Output.ToString());
 
-            // var handler = provider.GetRequiredService<IEventHandler<Event3>>();
-            // await handler.HandleAsync(new Event3 { Order = 3 });
+            var second = new Event3 { Order = 2 };
+            await eventBus.PublishAsync(second);
+            await second.FullyProcessed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("1, 1, 2, 2, ", Event3.Output.ToString());
         }
     }
 
