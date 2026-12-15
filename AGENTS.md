@@ -1,183 +1,44 @@
-# MSFramework - Agent Guidelines
+# AGENTS.md
 
-A lightweight DDD microservice framework for .NET 10, shipped as multiple NuGet packages plus a sample app. This document guides AI coding agents working in this repository.
+## What this repo is
 
-## Build, Lint, and Test Commands
+- MSFramework: a DDD framework for .NET 10. Package names are `MSFramework.*`, but **namespaces are `MicroserviceFramework.*`** (`RootNamespace` in `src/MSFramework/MSFramework.csproj`).
+- Three parts: framework packages in `src/MSFramework*`, a reference DDD app in `src/Sample/Ordering.*` (Domain/Application/Infrastructure/API), and a `dotnet new` template in `template/`.
+- `MSFramework.sln` contains only `src/` and `tests/`. `template/` is built/packed only by the verify and publish scripts, never by `dotnet build` on the solution.
+- Real CI is GitHub Actions (`.github/workflows/dotnet.yml`) on `master`. `azure-pipelines.yml` triggers on `main`, which does not exist — ignore it.
 
-```bash
-# Build the entire solution
-dotnet build
+## Commands
 
-# Build in Release mode (also produces NuGet packages via GeneratePackageOnBuild)
-dotnet build --configuration Release
+- Build: `dotnet build` at root. Framework projects import `package.props`, which sets `GeneratePackageOnBuild=true`, so Release builds also produce `.nupkg` files.
+- Tests (xunit, no external services — EF InMemory/Sqlite):
+  - `dotnet test tests/MSFramework.Tests/MSFramework.Tests.csproj`
+  - `dotnet test tests/MSFramework.AspNetCore.Test/MSFramework.AspNetCore.Test.csproj`
+  - Single test: append `--filter "FullyQualifiedName~<TestName>"`.
+- CI order: build → the two test projects above → `bash tests/verify-template.sh`. Run the template verification after any change to `template/` or to packed framework packages: it packs 6 framework projects plus the template into a temp local feed, installs the template into a **custom hive** (does not touch your global `dotnet new` templates), scaffolds an app, restores from the local feed, and runs its tests. Needs python3 and network access to nuget.org.
+- `tests/Benchmark` is not run by CI.
 
-# Run all tests
-dotnet test
+## Versioning & release
 
-# Run a specific test project
-dotnet test tests/MSFramework.Tests/MSFramework.Tests.csproj
-dotnet test tests/MSFramework.AspNetCore.Test/MSFramework.AspNetCore.Test.csproj   # ASP.NET Core integration tests
+- The version lives in `version.props` (`PackageVersion`). When bumping, update **both** `version.props` and `MSFrameworkVersion` in `template/Content/Directory.Packages.props` — `tests/verify-template.sh` fails the build if they diverge.
+- Release: `publish.sh` needs `NUGET_SERVER`/`NUGET_KEY` env vars. Wrappers: `publish_nuget_packages.sh` (nuget.org), `publish_pt.sh`/`publish_tp.sh` (Gitea), `publish_my_packages.sh` (coding.net). `publish.sh` still references removed projects (`MSFramework.Dapr`, `DotNetCore.CAP.Dapr`) — those push lines fail under its `set -e`. `publish_template.sh` runs template verification before packing.
 
-# Run a single test class
-dotnet test tests/MSFramework.Tests/MSFramework.Tests.csproj --filter "FullyQualifiedName~DomainEventTests"
+## Gotchas
 
-# Run a single test method
-dotnet test tests/MSFramework.Tests/MSFramework.Tests.csproj --filter "FullyQualifiedName~DomainEventTests.DispatchTo1HandlerTests"
+- Each `src/*` csproj explicitly imports `../../package.props` (net10.0, packaging, `LangVersion latest`) and `../../version.props`. A new framework project must do the same. There is no central package management in the framework — NuGet versions are pinned per-csproj.
+- The two source-generator projects (`MSFramework.Analyzers`, `MSFramework.Ef.Analyzers`) target `netstandard2.0`, not net10.0.
+- `MSFramework.Ef.Design` is an empty shell kept only for NuGet continuity — do not add code to it.
+- Own mediator, not MediatR: requests derive from `MicroserviceFramework.Mediator.Request`/`Request<TResponse>`; handlers implement `IRequestHandler<...>` with `HandleAsync` (not `Handle`).
+- The paging extension lives in the `MSFramework.Ef` package but keeps the `MicroserviceFramework.Linq.Expression` namespace (Core must not depend on EF). Referencing Core alone does not provide EF paging.
+- Compiled models are dead: `DbContextSettings.UseCompiledModel` is `[Obsolete]`（与软删除、多租户不兼容）and the `LoadModel` options extension is commented out — never wire up `dotnet ef dbcontext optimize`.
+- `src/Sample/Ordering.*` is not dead code: `MSFramework.Tests` references `Ordering.Application`, so sample changes can break framework tests.
+- The PostgreSql end-to-end test (`tests/MSFramework.AspNetCore.Test/EfPostgreSqlTest/RunTest.cs`) has its `[Fact]` commented out because it needs a live Npgsql server; everything else runs offline.
+- Local Dapr run for the sample: `dapr run -f dapr.yaml` (appID `ordering-api`, port 5001, `APP_API_TOKEN=local-dev-token`, components in `dapr/components`).
+- Read `docs/domain-modeling-and-ef-mapping.md` before changing aggregate/EF mapping behavior. Key rule: aggregates reference each other by Id only, and `OwnsOne`/`OwnsMany` mean "shared lifetime/value object", not "belongs to aggregate" — entities inside an aggregate keep normal `HasOne`/`HasMany` mapping.
 
-# EF Core migrations for the sample app (from project root)
-dotnet ef migrations add Init -s src/Sample/Ordering.API -c OrderingContext -p src/Sample/Ordering.Infrastructure
-dotnet ef migrations script -s src/Sample/Ordering.API -c OrderingContext -p src/Sample/Ordering.Infrastructure
+## Code style (from .editorconfig)
 
-# Pack NuGet packages
-dotnet pack --configuration Release
-```
+- 4-space indent for C#, Allman braces, prefer `var`; primary constructors are the preferred DI style; records for DTOs/commands/queries/events; private fields underscore-prefixed in traditional constructors. No separate lint step — `.editorconfig` is the style contract.
 
-There is no separate lint/format step — `.editorconfig` is the style contract. CI (`.github/workflows/dotnet.yml`, on push/PR to `master`) only builds and runs the two test projects.
+## Conventions
 
-## Critical Facts (easy to get wrong)
-
-- **Package names ≠ namespaces.** Assemblies/packages are `MSFramework.*` but root namespaces are `MicroserviceFramework.*` (e.g. package `MSFramework.Ef` → namespace `MicroserviceFramework.Ef`). Always write `using MicroserviceFramework...`.
-- **One version for all packages**: defined centrally in `version.props`; every csproj imports it plus `package.props`. Never set versions per project.
-- **Target frameworks**: `net10.0` everywhere, except the two source-generator projects (`MSFramework.Analyzers`, `MSFramework.Ef.Analyzers`) which target `netstandard2.0`. `LangVersion` is `latest`.
-- **Own mediator, not MediatR**: commands derive from `MicroserviceFramework.Mediator`'s `Request`/`Request<TResponse>`; handlers implement `IRequestHandler<TRequest, TResponse>` with `HandleAsync` (not `Handle`).
-- **Compiled models are disabled**: the `LoadModel` options extension in `MSFramework.Ef` is fully commented out and `DbContextSettings.UseCompiledModel` has no wired-up effect — do not follow the README's compiled-model/`dbcontext optimize` instructions.
-- **Paging extension lives in the `MSFramework.Ef` package** but keeps the `MicroserviceFramework.Linq.Expression` namespace (Core must not depend on EF). Referencing Core alone does not provide EF paging.
-- **Commit style**: Conventional Commits with Chinese subjects, e.g. `feat(框架): ...`, `fix(响应包装): ...`.
-- **Publishing** uses `publish.sh` / `publish_my_packages.sh` (`dotnet build -c Release` + `dotnet pack` + `dotnet nuget push`) and requires `NUGET_SERVER`/`NUGET_KEY` env vars. `publish_template.sh` packs the `template/` project template.
-
-## Project Structure
-
-Framework packages under `src/`, sample code under `src/Sample/`, tests under `tests/` (unit/integration + `Benchmark`).
-
-```
-src/
-├── MSFramework/                    # Core: domain primitives, mediator, local event bus, DI, utilities
-│   ├── Common/                     # ApiResult, ApiResultWithErrors (moved from AspNetCore)
-│   ├── Domain/                     # Aggregate roots, entities, value objects, events
-│   ├── Mediator/                   # CQRS mediator (Request, IMediator, IRequestHandler)
-│   └── LocalEvent/                 # In-process event bus
-├── MSFramework.AspNetCore/         # Filters: response wrapping, global exceptions, UoW; Dapr security
-├── MSFramework.Ef/                 # DbContextBase, EfRepository, DesignTimeDbContextFactoryBase, model conventions
-├── MSFramework.Ef.SqlServer/ MySql/ PostgreSql/   # EF provider integrations
-├── MSFramework.Analyzers/          # Source Generator: repo interfaces (from domain layer)
-├── MSFramework.Ef.Analyzers/       # Source Generator: repo implementations (from infrastructure layer)
-├── MSFramework.Ef.Design/          # Empty shell (no source); kept only for NuGet continuity
-├── MSFramework.AutoMapper/         # IObjectAssembler via AutoMapper
-├── MSFramework.Serialization.Newtonsoft/
-├── MSFramework.Dapr/               # Dapr integration: distributed lock (IDistributedLock impl, UseDaprLock)
-├── MSFramework.Auditing.Loki/      # DEPRECATED (marked [Obsolete], kept for legacy consumers)
-├── DotNetCore.CAP.Dapr/            # UNMAINTAINED (not used in production; bugs not fixed)
-└── Sample/
-    └── Ordering.{Domain,Application,Infrastructure,API}/       # main DDD sample
-    # 注：Dapr 分布式事务样例（Ordering.DistributedTransaction.API）已删除，commit 8505696
-```
-
-Per-package guides with module maps exist at `src/MSFramework/AGENTS.md`, `src/MSFramework.AspNetCore/AGENTS.md`, and `src/MSFramework.Ef/AGENTS.md` — read the relevant one before editing those projects.
-
-Sample dependency flow: API → Application → Domain ← Infrastructure. The Domain layer must never reference infrastructure packages.
-
-## Code Style Guidelines (from .editorconfig)
-
-- 4-space indent for C#, 2 for XML/JSON; UTF-8, final newline, trimmed trailing whitespace.
-- Allman braces; prefer `var`; `System.*` usings sorted first; constants in PascalCase.
-- Primary constructors are the preferred DI style: `public class Handler(IOrderRepository orderRepository)`.
-- Records for DTOs, commands, queries, and events.
-- Private fields use an underscore prefix when using traditional constructors.
-
-## Framework Patterns
-
-### Aggregate Roots
-
-Pick the base class by auditing needs; keep constructors private for EF and expose `Create`/`New` factory methods that also raise domain events:
-
-```csharp
-public class Entity1(int id) : CreationAggregateRoot<int>(id);           // creation audit only
-public class Product : ModificationAggregateRoot { ... }                  // + modification audit (ObjectId key)
-public class Order : DeletionAggregateRoot<string>, IOptimisticLock { ... } // + soft delete
-```
-
-### Domain Events & CQRS
-
-```csharp
-public record OrderStartedDomainEvent : DomainEvent;
-order.AddDomainEvent(new OrderCancelledDomainEvent(this));   // inside the aggregate, dispatched on SaveChanges
-
-public record CreateOrderCommand(List<OrderItemDTO> OrderItems, string UserId) : Request<string>;
-
-public class CreateOrderCommandHandler(IOrderRepository orderRepository)
-    : IRequestHandler<CreateOrderCommand, string>
-{
-    public async Task<string> HandleAsync(CreateOrderCommand command, CancellationToken cancellationToken) { ... }
-}
-```
-
-### Source Generators (repository boilerplate)
-
-- `MSFramework.Analyzers` generates repository **interfaces** into the domain layer when the aggregate root's namespace contains an `AggregateRoots` (or `Aggregates`) segment: `*.Domain.AggregateRoots` → `*.Domain.Repositories`.
-- `MSFramework.Ef.Analyzers` generates the EF **implementations**: `*.Domain.AggregateRoots` → `*.Infrastructure` (Domain replaced by Infrastructure).
-- Custom repository methods go in your own `partial` declarations of the generated interface/class (see README Q6).
-- Non-generic `IAggregateRoot` with multi-column `HasKey` entities generate keyless repositories (`IRepository<T>` queried by predicate). `TKey` is restricted to `string`/`int`/`long`/`Guid`/`ObjectId` (soft convention, not compiler-enforced).
-
-### Repositories & DbContext
-
-```csharp
-public class ProductRepository(DbContextFactory dbContextFactory)
-    : EfRepository<Product, ObjectId>(dbContextFactory), IProductRepository
-{
-    public Task<Product> GetByNameAsync(string name) => Store.FirstOrDefaultAsync(x => x.Name == name);
-}
-```
-
-`DbContextFactory` resolves the scoped context; `Store` is the `DbSet`. Entity configurations derive from `EntityTypeConfigurationBase<TEntity, TContext>` and use `builder.ConfigureAuditProperties()`, `.UseJson()`, `.UseUnixTime()`, `.HasQueryFilterSoftDelete()` (soft delete auto-filters `IDeletion` entities). DbContext settings come from the `DbContexts` section of `appsettings.json` (`DatabaseType`, `TablePrefix`, `UseUnderScoreCase`, `QuerySplittingBehavior`, ...).
-
-### API Controllers & Error Handling
-
-```csharp
-[Route("api/v1.0/orders")]
-public class OrderController(IOrderRepository orderRepository, IMediator mediator) : ApiControllerBase
-{
-    [HttpPost]
-    public async Task<string> Create([FromBody] CreateOrderCommand command) => await mediator.SendAsync(command);
-}
-```
-
-Responses are auto-wrapped as `ApiResult` (`success`/`code`/`msg`/`data`) unless they already are one. `MicroserviceFrameworkFriendlyException` → business code + 200; `UnauthorizedAccessException` → 403; anything else → generic 500. Validate arguments with `Check.NotNull` / `Check.NotNullOrEmpty` (`MicroserviceFramework.Utils`).
-
-### DI Bootstrap
-
-```csharp
-builder.Services.AddMicroserviceFramework(x =>
-{
-    x.UseDependencyInjectionLoader();   // marker interfaces: ITransient/IScope/ISingletonDependency
-    x.UseAspNetCoreExtension();
-}, "Your.Application");                // assembly-prefix filter for scanning
-...
-app.UseMicroserviceFramework();         // required at startup
-```
-
-## Testing
-
-- xUnit, Arrange-Act-Assert. No external services required — tests bootstrap the framework in-process:
-
-```csharp
-var serviceCollection = new ServiceCollection();
-serviceCollection.AddMicroserviceFramework(x => { x.UseDependencyInjectionLoader(); ... });
-var serviceProvider = serviceCollection.BuildServiceProvider();
-serviceProvider.UseMicroserviceFramework();   // required before resolving framework services
-```
-
-- Test projects access framework internals via `InternalsVisibleTo` (`MSFramework` → `MSFramework.Ef`; `MSFramework.Ef` → the three provider projects; `MSFramework.AspNetCore` → `MSFramework.AspNetCore.Test`).
-
-## Key Dependencies
-
-- .NET 10, EF Core 10.x, `Microsoft.Extensions.*` 10.x
-- `MongoDB.Bson` (provides `ObjectId`, the default aggregate key)
-- `Microsoft.CodeAnalysis` 5.x (both source generators)
-- AutoMapper, xUnit, Dapr / DotNetCore.CAP
-
-## References
-
-- `README.md` — extensive Chinese user documentation; keep it in sync when changing public behavior (it contains some stale spots, e.g. compiled models).
-- Known review register: the old `MSFramework-code-review.md` has been deleted; known P0/P1 topics (domain-event clearing semantics, non-atomic multi-DbContext UoW, Dapr auth fail-open, MySQL migration FK removal) are now documented in the comments of the relevant sources (e.g. `EfUnitOfWork.SaveChangesAsync`, `DaprSecurityMiddleware`, `MigrationsSqlGenerator`) — check those comments before assuming a suspicious behavior is a bug.
-- Nested guides: `src/MSFramework/AGENTS.md`, `src/MSFramework.AspNetCore/AGENTS.md`, `src/MSFramework.Ef/AGENTS.md`.
-- `dapr/` — local Dapr config/components for the Ordering.API sample (the distributed-transaction sample has been removed).
+- Conventional commits, frequently with Chinese scopes and subjects: `feat(框架): ...`, `fix(Ef): ...`; breaking changes append `!` (e.g. `feat(框架)!: ...`).
