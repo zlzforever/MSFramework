@@ -103,7 +103,8 @@ public class CreateOrderSecurityTests
 
         public Task AddAsync(Order entity, CancellationToken cancellationToken = default)
         {
-            throw new NotImplementedException();
+            Add(entity);
+            return Task.CompletedTask;
         }
 
         /// <inheritdoc/>

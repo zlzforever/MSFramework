@@ -34,7 +34,8 @@ internal static class RequestLoggingExtensions
 
         // RequestServices 可能为 null（裸 HttpContext / 无 DI 宿主）：回退到默认敏感词配置，
         // 脱敏日志链路不得因宿主未注册服务而中断
-        var options = request.HttpContext.RequestServices.GetService<IOptions<RequestLoggingOptions>>()?.Value
+        var options = request.HttpContext.RequestServices
+                      ?.GetService<IOptions<RequestLoggingOptions>>()?.Value
                       ?? DefaultOptions;
         var keywords = options.SensitiveKeywords;
         var body = query.AsSpan(1);
