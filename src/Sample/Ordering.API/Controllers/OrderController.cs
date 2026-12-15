@@ -16,7 +16,6 @@ using Ordering.Application.Commands;
 using Ordering.Application.Dto;
 using Ordering.Application.Events;
 using Ordering.Application.Queries;
-using Ordering.Domain.AggregateRoots;
 using Ordering.Domain.AggregateRoots.Order;
 using Ordering.Domain.Repositories.Order;
 using Ordering.Infrastructure;
@@ -30,7 +29,6 @@ public class OrderController(
     IOrderingQuery orderingQuery,
     OrderingContext dbContext,
     IUnitOfWork unitOfWork,
-    IExternalEntityRepository<UserInfo, string> externalEntityRepository,
     IObjectAssembler objectAssembler,
     IMediator mediator,
     ILogger<OrderController> logger,
@@ -53,14 +51,13 @@ public class OrderController(
     [HttpPost("createTest")]
     public async Task<(OrderDto Order1, OrderDto Order2, OrderDto Order3)> CreateTest(bool single = false)
     {
-        var user1 = externalEntityRepository.Load(UserInfo.Create("1", "Lewis"));
-        var order1 = await AddAsync(user1);
+        var buyer = BuyerSnapshot.Create("1", "Lewis");
+        var order1 = await AddAsync(buyer);
         await unitOfWork.SaveChangesAsync();
         if (!single)
         {
-            var user2 = externalEntityRepository.Load(UserInfo.Create("1", "Lewis"));
-            var order2 = await AddAsync(user2);
-            var order3 = await AddAsync(user2);
+            var order2 = await AddAsync(buyer);
+            var order3 = await AddAsync(buyer);
             Logger.LogInformation("{TraceIdentifier}: Create test order completed", Session.TraceIdentifier);
             return (objectAssembler.To<OrderDto>(order1), objectAssembler.To<OrderDto>(order2),
                 objectAssembler.To<OrderDto>(order3));
@@ -149,7 +146,7 @@ public class OrderController(
 
     #endregion
 
-    private async Task<Order> AddAsync(UserInfo user1)
+    private async Task<Order> AddAsync(BuyerSnapshot buyer)
     {
         var address = new Address
         {
@@ -161,7 +158,7 @@ public class OrderController(
         };
 
         var order = Order.Create(
-            user1,
+            buyer,
             address,
             "Description");
         order.AddItem("100049450275",

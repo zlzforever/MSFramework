@@ -1,6 +1,9 @@
 using System.Threading.Tasks;
+using MicroserviceFramework.Common;
 using MicroserviceFramework.Domain;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -28,8 +31,9 @@ internal class UnitOfWork(ILogger<UnitOfWork> logger) : IAsyncActionFilter, IOrd
 
         var result = await next();
 
-        // 若有异常，不应该提交数据
-        if (result.Exception != null)
+        // 短路、异常和显式失败结果均不能提交跟踪的业务变更。
+        if (result.Exception != null || result.Canceled || context.HttpContext.RequestAborted.IsCancellationRequested ||
+            context.HttpContext.Response.StatusCode >= 400 || IsFailure(result.Result))
         {
             return;
         }
@@ -62,6 +66,17 @@ internal class UnitOfWork(ILogger<UnitOfWork> logger) : IAsyncActionFilter, IOrd
     }
 
     public int Order => Constants.UnitOfWork;
+
+    private static bool IsFailure(IActionResult result)
+    {
+        if (result is IStatusCodeActionResult { StatusCode: >= 400 })
+        {
+            return true;
+        }
+
+        return result is ObjectResult { Value: IApiResult { Success: false } } ||
+               result is JsonResult { Value: IApiResult { Success: false } };
+    }
 
     private static bool HasNoUnitOfWork(ActionExecutingContext context)
     {

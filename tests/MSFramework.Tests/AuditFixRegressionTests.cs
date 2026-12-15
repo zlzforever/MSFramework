@@ -216,7 +216,8 @@ public class AuditFixRegressionTests
         Assert.Equal(20, item.Discount);
     }
 
-    private static Order CreateOrder() => Order.Create(UserInfo.Create("buyer", "Buyer"), new Address(), "Test");
+    private static Order CreateOrder() =>
+        Order.Create(BuyerSnapshot.Create("buyer", "Buyer"), new Address(), "Test");
 
     /// <summary>只用于填充通道的不可变事件。</summary>
     public record ProbeEvent : EventBase;

@@ -52,6 +52,7 @@ public class RepositoryImplementationGeneratorTests
                 MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
                 MetadataReference.CreateFromFile(
                     typeof(MicroserviceFramework.Domain.IAggregateRoot<>).Assembly.Location),
+                MetadataReference.CreateFromFile(typeof(MicroserviceFramework.Ef.DbContextFactory).Assembly.Location),
                 domainCompilation.ToMetadataReference()
             ],
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -113,6 +114,36 @@ public class RepositoryImplementationGeneratorTests
             "    }",
             "}"
         }, text.Replace("\r\n", "\n").Split('\n'));
+    }
+
+    /// <summary>
+    /// 手写同签名构造只接管构造函数；其他重载仍可委托给生成的构造。
+    /// </summary>
+    [Theory]
+    [InlineData("Factory factory", "base(factory)", false)]
+    [InlineData("Factory factory, bool split", "this(factory)", true)]
+    [InlineData("ref Factory factory", "this(factory)", true)]
+    public void PartialRepository_OnlyMatchingConstructorSuppressesGeneration(
+        string parameters, string initializer, bool expectConstructor)
+    {
+        var domain = CreateDomainCompilation("""
+            using MicroserviceFramework.Domain;
+            namespace Test.Domain.AggregateRoots;
+            public class Product : IAggregateRoot<int> { public int Id { get; } }
+            """);
+        var result = RunGenerator($$"""
+            using Factory = MicroserviceFramework.Ef.DbContextFactory;
+            namespace Test.Infrastructure.Repositories;
+            public partial class ProductRepository
+            {
+                public ProductRepository({{parameters}}) : {{initializer}} { }
+            }
+            """, domain);
+
+        var text = Assert.Single(result.GeneratedTrees).GetText().ToString();
+        Assert.Contains("public partial class ProductRepository", text);
+        Assert.Contains(": EfRepository<E, int>, IProductRepository", text);
+        Assert.Equal(expectConstructor, text.Contains("public ProductRepository("));
     }
 
     /// <summary>

@@ -10,7 +10,7 @@ namespace MicroserviceFramework.Serialization.Newtonsoft;
 /// <summary>
 ///     基于 Newtonsoft.Json 的 JSON 序列化器实现，支持 ObjectId 和 Enumeration 类型转换
 /// </summary>
-    public class NewtonsoftJsonSerializer : IJsonSerializer
+public class NewtonsoftJsonSerializer : IUtf8JsonSerializer
 {
     private readonly JsonSerializerSettings _settings;
 
@@ -76,7 +76,7 @@ namespace MicroserviceFramework.Serialization.Newtonsoft;
     /// </summary>
     /// <param name="obj">要序列化的对象</param>
     /// <returns>JSON 字符串</returns>
-    public string Serialize(object obj)
+    public string Serialize<T>(T obj)
     {
         return JsonConvert.SerializeObject(obj, _settings);
     }
@@ -86,7 +86,7 @@ namespace MicroserviceFramework.Serialization.Newtonsoft;
     /// </summary>
     /// <param name="obj">要序列化的对象</param>
     /// <returns>UTF-8 字节数组</returns>
-    public byte[] SerializeToUtf8Bytes(object obj)
+    public byte[] SerializeToUtf8Bytes<T>(T obj)
     {
         return Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(obj, _settings));
     }
@@ -106,7 +106,8 @@ namespace MicroserviceFramework.Serialization.Newtonsoft;
 
         using var writer = new StreamWriter(
             utf8Json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), bufferSize: 1024, leaveOpen: true);
-        JsonSerializer.Create(_settings).Serialize(writer, value);
+        // 与 JsonConvert.SerializeObject 一致，先应用 JsonConvert.DefaultSettings，再应用实例设置。
+        JsonSerializer.CreateDefault(_settings).Serialize(writer, value);
         writer.Flush();
     }
 
@@ -137,7 +138,30 @@ namespace MicroserviceFramework.Serialization.Newtonsoft;
     /// （且 CheckAdditionalContent 开启）时抛出</exception>
     public T Deserialize<T>(Stream json)
     {
+        return (T)Deserialize(json, typeof(T));
+    }
+
+    /// <inheritdoc />
+    public object DeserializeUtf8Bytes(ArraySegment<byte> json, Type type)
+    {
+        if (json.Array == null)
+        {
+            return null;
+        }
+
+        // 仅包装有效区间，不复制池化数组，也不读取末尾的空闲容量。
+        using var stream = new MemoryStream(json.Array, json.Offset, json.Count, writable: false);
+        return Deserialize(stream, type);
+    }
+
+    /// <summary>按运行时类型从 JSON 流读取对象，读取后保持流打开。</summary>
+    /// <param name="json">包含 JSON 的流。</param>
+    /// <param name="type">反序列化目标类型。</param>
+    /// <returns>反序列化结果。</returns>
+    public object Deserialize(Stream json, Type type)
+    {
         ArgumentNullException.ThrowIfNull(json);
+        ArgumentNullException.ThrowIfNull(type);
 
         using var reader = new JsonTextReader(new StreamReader(
             json, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 1024, leaveOpen: true));
@@ -152,7 +176,7 @@ namespace MicroserviceFramework.Serialization.Newtonsoft;
             serializer.CheckAdditionalContent = true;
         }
 
-        return serializer.Deserialize<T>(reader);
+        return serializer.Deserialize(reader, type);
     }
 
     /// <summary>

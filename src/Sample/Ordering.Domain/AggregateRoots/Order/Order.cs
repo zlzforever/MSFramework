@@ -34,9 +34,9 @@ public class Order : DeletionAggregateRoot<string>, IOptimisticLock
     public OrderStatus Status { get; private set; }
 
     /// <summary>
-    /// 购买人员
+    /// 购买人快照，属于订单聚合，随订单持久化。
     /// </summary>
-    public UserInfo Buyer { get; private set; }
+    public BuyerSnapshot Buyer { get; private set; }
 
     /// <summary>
     /// 描述信息
@@ -91,13 +91,19 @@ public class Order : DeletionAggregateRoot<string>, IOptimisticLock
         TestId = ObjectId.GenerateNewId();
     }
 
-    public static Order Create(UserInfo buyer,
+    public static Order Create(BuyerSnapshot buyer,
         Address address,
         string description)
     {
+        ArgumentNullException.ThrowIfNull(buyer);
+
         var order = new Order(ObjectId.GenerateNewId().ToString())
         {
-            Address = address, Buyer = buyer, Description = description, Status = OrderStatus.Submitted
+            Address = address,
+            // owned 快照不能跨多个订单复用同一个实例，复制一份保证每个订单拥有独立快照。
+            Buyer = buyer with { },
+            Description = description,
+            Status = OrderStatus.Submitted
         };
 
         // Add the OrderStarterDomainEvent to the domain events collection

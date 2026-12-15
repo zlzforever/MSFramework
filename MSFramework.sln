@@ -23,7 +23,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Solution Items", "Solution 
 		publish_nuget_packages.sh = publish_nuget_packages.sh
 		dapr.yaml = dapr.yaml
 		version.props = version.props
-		dotnet.yaml = .github/workflows/dotnet.yml
+		.github/workflows/dotnet.yml = .github/workflows/dotnet.yml
+		.github/workflows/publish_nuget.yml = .github/workflows/publish_nuget.yml
 		AGENTS.md = AGENTS.md
 		publish_tp.sh = publish_tp.sh
 		publish_pt.sh = publish_pt.sh
@@ -63,10 +64,6 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MSFramework.Serialization.N
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Benchmark", "tests\Benchmark\Benchmark.csproj", "{37E32788-0A5E-43D6-8852-A3A7EAB262F2}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DotNetCore.CAP.Dapr", "src\DotNetCore.CAP.Dapr\DotNetCore.CAP.Dapr.csproj", "{FDE60B8F-232B-41FE-858C-22EF86821902}"
-EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MSFramework.Auditing.Loki", "src\MSFramework.Auditing.Loki\MSFramework.Auditing.Loki.csproj", "{AF6DD5F0-039B-444E-AF8E-756D9A0F0AA6}"
-EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "dapr", "dapr", "{FCE8D042-DFE3-45F2-B625-47982AD2441B}"
 	ProjectSection(SolutionItems) = preProject
 		dapr\config.yaml = dapr\config.yaml
@@ -79,15 +76,24 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "components", "components", 
 		dapr\components\resiliency.yaml = dapr\components\resiliency.yaml
 	EndProjectSection
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "docs", "docs", "{31D5A41F-2D60-41CC-95BC-90572813599F}"
+	ProjectSection(SolutionItems) = preProject
+		docs\domain-modeling-and-ef-mapping.md = docs\domain-modeling-and-ef-mapping.md
+		docs\audit-sensitive-field-redaction-plan.md = docs\audit-sensitive-field-redaction-plan.md
+		docs\usage-guide.md = docs\usage-guide.md
+	EndProjectSection
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MSFramework.Analyzers", "src\MSFramework.Analyzers\MSFramework.Analyzers.csproj", "{55D1D27F-E787-49D0-A1AA-A581FE85DED5}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MSFramework.Ef.Analyzers", "src\MSFramework.Ef.Analyzers\MSFramework.Ef.Analyzers.csproj", "{9BB88FC2-6626-4B5B-9B3D-43D074DCBE0F}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MSFramework.Ef.Design", "src\MSFramework.Ef.Design\MSFramework.Ef.Design.csproj", "{9D46B51D-5B66-402F-82D0-505C6890FFDC}"
 EndProject
-Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "01 - Framework", "01 - Framework", "{B44D6AEB-95C6-36B5-EA5E-8DFDBC773DCF}"
-EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MSFramework.Dapr", "src\MSFramework.Dapr\MSFramework.Dapr.csproj", "{FBE72697-F698-43F9-BA1C-3B77FC2A4F5C}"
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "workflows", "workflows", "{0518C2B9-6E80-4639-955E-50EB7D5EC2B8}"
+	ProjectSection(SolutionItems) = preProject
+		.github\workflows\dotnet.yml = .github\workflows\dotnet.yml
+		.github\workflows\publish_nuget.yml = .github\workflows\publish_nuget.yml
+	EndProjectSection
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -279,30 +285,6 @@ Global
 		{37E32788-0A5E-43D6-8852-A3A7EAB262F2}.Release|x64.Build.0 = Release|Any CPU
 		{37E32788-0A5E-43D6-8852-A3A7EAB262F2}.Release|x86.ActiveCfg = Release|Any CPU
 		{37E32788-0A5E-43D6-8852-A3A7EAB262F2}.Release|x86.Build.0 = Release|Any CPU
-		{FDE60B8F-232B-41FE-858C-22EF86821902}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{FDE60B8F-232B-41FE-858C-22EF86821902}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{FDE60B8F-232B-41FE-858C-22EF86821902}.Debug|x64.ActiveCfg = Debug|Any CPU
-		{FDE60B8F-232B-41FE-858C-22EF86821902}.Debug|x64.Build.0 = Debug|Any CPU
-		{FDE60B8F-232B-41FE-858C-22EF86821902}.Debug|x86.ActiveCfg = Debug|Any CPU
-		{FDE60B8F-232B-41FE-858C-22EF86821902}.Debug|x86.Build.0 = Debug|Any CPU
-		{FDE60B8F-232B-41FE-858C-22EF86821902}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{FDE60B8F-232B-41FE-858C-22EF86821902}.Release|Any CPU.Build.0 = Release|Any CPU
-		{FDE60B8F-232B-41FE-858C-22EF86821902}.Release|x64.ActiveCfg = Release|Any CPU
-		{FDE60B8F-232B-41FE-858C-22EF86821902}.Release|x64.Build.0 = Release|Any CPU
-		{FDE60B8F-232B-41FE-858C-22EF86821902}.Release|x86.ActiveCfg = Release|Any CPU
-		{FDE60B8F-232B-41FE-858C-22EF86821902}.Release|x86.Build.0 = Release|Any CPU
-		{AF6DD5F0-039B-444E-AF8E-756D9A0F0AA6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{AF6DD5F0-039B-444E-AF8E-756D9A0F0AA6}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{AF6DD5F0-039B-444E-AF8E-756D9A0F0AA6}.Debug|x64.ActiveCfg = Debug|Any CPU
-		{AF6DD5F0-039B-444E-AF8E-756D9A0F0AA6}.Debug|x64.Build.0 = Debug|Any CPU
-		{AF6DD5F0-039B-444E-AF8E-756D9A0F0AA6}.Debug|x86.ActiveCfg = Debug|Any CPU
-		{AF6DD5F0-039B-444E-AF8E-756D9A0F0AA6}.Debug|x86.Build.0 = Debug|Any CPU
-		{AF6DD5F0-039B-444E-AF8E-756D9A0F0AA6}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{AF6DD5F0-039B-444E-AF8E-756D9A0F0AA6}.Release|Any CPU.Build.0 = Release|Any CPU
-		{AF6DD5F0-039B-444E-AF8E-756D9A0F0AA6}.Release|x64.ActiveCfg = Release|Any CPU
-		{AF6DD5F0-039B-444E-AF8E-756D9A0F0AA6}.Release|x64.Build.0 = Release|Any CPU
-		{AF6DD5F0-039B-444E-AF8E-756D9A0F0AA6}.Release|x86.ActiveCfg = Release|Any CPU
-		{AF6DD5F0-039B-444E-AF8E-756D9A0F0AA6}.Release|x86.Build.0 = Release|Any CPU
 		{55D1D27F-E787-49D0-A1AA-A581FE85DED5}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{55D1D27F-E787-49D0-A1AA-A581FE85DED5}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{55D1D27F-E787-49D0-A1AA-A581FE85DED5}.Debug|x64.ActiveCfg = Debug|Any CPU
@@ -339,18 +321,6 @@ Global
 		{9D46B51D-5B66-402F-82D0-505C6890FFDC}.Release|x64.Build.0 = Release|Any CPU
 		{9D46B51D-5B66-402F-82D0-505C6890FFDC}.Release|x86.ActiveCfg = Release|Any CPU
 		{9D46B51D-5B66-402F-82D0-505C6890FFDC}.Release|x86.Build.0 = Release|Any CPU
-		{FBE72697-F698-43F9-BA1C-3B77FC2A4F5C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{FBE72697-F698-43F9-BA1C-3B77FC2A4F5C}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{FBE72697-F698-43F9-BA1C-3B77FC2A4F5C}.Debug|x64.ActiveCfg = Debug|Any CPU
-		{FBE72697-F698-43F9-BA1C-3B77FC2A4F5C}.Debug|x64.Build.0 = Debug|Any CPU
-		{FBE72697-F698-43F9-BA1C-3B77FC2A4F5C}.Debug|x86.ActiveCfg = Debug|Any CPU
-		{FBE72697-F698-43F9-BA1C-3B77FC2A4F5C}.Debug|x86.Build.0 = Debug|Any CPU
-		{FBE72697-F698-43F9-BA1C-3B77FC2A4F5C}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{FBE72697-F698-43F9-BA1C-3B77FC2A4F5C}.Release|Any CPU.Build.0 = Release|Any CPU
-		{FBE72697-F698-43F9-BA1C-3B77FC2A4F5C}.Release|x64.ActiveCfg = Release|Any CPU
-		{FBE72697-F698-43F9-BA1C-3B77FC2A4F5C}.Release|x64.Build.0 = Release|Any CPU
-		{FBE72697-F698-43F9-BA1C-3B77FC2A4F5C}.Release|x86.ActiveCfg = Release|Any CPU
-		{FBE72697-F698-43F9-BA1C-3B77FC2A4F5C}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -374,13 +344,10 @@ Global
 		{8D5AED8B-8168-47CB-9C09-B832D1C8311E} = {0CEB99EE-969C-4A1D-841F-D22E4ADCC5F1}
 		{C7271013-C54D-42A3-AAB7-68BA8012EEE0} = {AFD16F00-F810-4A3C-BA74-59BBFBC2469D}
 		{37E32788-0A5E-43D6-8852-A3A7EAB262F2} = {0CEB99EE-969C-4A1D-841F-D22E4ADCC5F1}
-		{FDE60B8F-232B-41FE-858C-22EF86821902} = {AFD16F00-F810-4A3C-BA74-59BBFBC2469D}
-		{AF6DD5F0-039B-444E-AF8E-756D9A0F0AA6} = {AFD16F00-F810-4A3C-BA74-59BBFBC2469D}
 		{16BD64FC-C046-41E1-B96E-1BD843429DA7} = {FCE8D042-DFE3-45F2-B625-47982AD2441B}
 		{55D1D27F-E787-49D0-A1AA-A581FE85DED5} = {AFD16F00-F810-4A3C-BA74-59BBFBC2469D}
 		{9BB88FC2-6626-4B5B-9B3D-43D074DCBE0F} = {AFD16F00-F810-4A3C-BA74-59BBFBC2469D}
 		{9D46B51D-5B66-402F-82D0-505C6890FFDC} = {AFD16F00-F810-4A3C-BA74-59BBFBC2469D}
-		{FBE72697-F698-43F9-BA1C-3B77FC2A4F5C} = {B44D6AEB-95C6-36B5-EA5E-8DFDBC773DCF}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {BE296FC5-5695-4FE5-9BAE-7168B9BACB47}

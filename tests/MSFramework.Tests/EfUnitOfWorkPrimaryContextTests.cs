@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using MicroserviceFramework;
 using MicroserviceFramework.Domain;
@@ -9,6 +10,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace MSFramework.Tests;
@@ -99,7 +101,7 @@ public class EfUnitOfWorkPrimaryContextTests
     /// <param name="settingsB">上下文 B 的设置</param>
     /// <returns>(服务提供器, 释放委托)</returns>
     private static (ServiceProvider Provider, Action Dispose) CreateHost(
-        DbContextSettings settingsA, DbContextSettings settingsB)
+        DbContextSettings settingsA, DbContextSettings settingsB, ILoggerProvider loggerProvider = null)
     {
         var connectionA = new SqliteConnection("DataSource=:memory:");
         connectionA.Open();
@@ -107,6 +109,10 @@ public class EfUnitOfWorkPrimaryContextTests
         connectionB.Open();
 
         var services = new ServiceCollection();
+        if (loggerProvider != null)
+        {
+            services.AddLogging(builder => builder.AddProvider(loggerProvider));
+        }
         services.AddSingleton<IEntityConfigurationTypeFinder>(new TestEntityConfigurationTypeFinder());
         services.AddDbContext<PrimaryContextA>(options =>
         {
@@ -137,8 +143,90 @@ public class EfUnitOfWorkPrimaryContextTests
         });
     }
 
-    private static DbContextSettings CreateSettings(bool isPrimary) =>
-        new() { UseUnderScoreCase = true, DatabaseType = "Sqlite", IsPrimary = isPrimary };
+    private static DbContextSettings CreateSettings(bool isPrimary, bool isWritable = false) =>
+        new()
+        {
+            UseUnderScoreCase = true,
+            DatabaseType = "Sqlite",
+            IsPrimary = isPrimary,
+            IsWritable = isWritable
+        };
+
+    /// <summary>记录工作单元的告警，供主从上下文提交行为测试使用。</summary>
+    private sealed class CaptureLogger : ILoggerProvider, ILogger
+    {
+        public List<string> Warnings { get; } = [];
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public void Dispose() { }
+
+        public IDisposable BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception,
+            Func<TState, Exception, string> formatter)
+        {
+            if (logLevel == LogLevel.Warning)
+            {
+                Warnings.Add(formatter(state, exception));
+            }
+        }
+    }
+
+    /// <summary>非主上下文显式设置 IsWritable=true 时，工作单元会保存其变更。</summary>
+    [Fact]
+    public async Task SaveChangesAsync_ExplicitWritableContextIsSaved()
+    {
+        var (provider, dispose) = CreateHost(CreateSettings(false, true), CreateSettings(true));
+        try
+        {
+            using var scope = provider.CreateScope();
+            var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+            var contextA = scope.ServiceProvider.GetRequiredService<PrimaryContextA>();
+            var contextB = scope.ServiceProvider.GetRequiredService<PrimaryContextB>();
+            contextA.Entities.Add(new EntityA("a-saved"));
+            contextB.Entities.Add(new EntityB("b-saved"));
+
+            await unitOfWork.SaveChangesAsync();
+
+            Assert.Equal(1, await contextA.Entities.CountAsync());
+            Assert.Equal(1, await contextB.Entities.CountAsync());
+        }
+        finally
+        {
+            dispose();
+        }
+    }
+
+    /// <summary>非主上下文有变更时告警且不保存，主上下文变更仍正常提交。</summary>
+    [Fact]
+    public async Task SaveChangesAsync_WarnsAboutNonPrimaryChangesWithoutSavingThem()
+    {
+        var logger = new CaptureLogger();
+        var (provider, dispose) = CreateHost(CreateSettings(false), CreateSettings(true), logger);
+        try
+        {
+            using var scope = provider.CreateScope();
+            var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+            var contextA = scope.ServiceProvider.GetRequiredService<PrimaryContextA>();
+            var contextB = scope.ServiceProvider.GetRequiredService<PrimaryContextB>();
+            contextA.Entities.Add(new EntityA("a-warning"));
+            contextB.Entities.Add(new EntityB("b-saved"));
+
+            await unitOfWork.SaveChangesAsync();
+
+            Assert.Contains(nameof(PrimaryContextA), Assert.Single(logger.Warnings));
+            Assert.Equal(EntityState.Added, contextA.ChangeTracker.Entries<EntityA>().Single().State);
+            Assert.Equal(1, await contextB.Entities.CountAsync());
+            Assert.Equal(0, await contextA.Entities.CountAsync());
+        }
+        finally
+        {
+            dispose();
+        }
+    }
 
     [Fact]
     public async Task SaveChangesAsync_IsPrimaryFlagDecidesCommitTargetAsync()

@@ -74,7 +74,7 @@ public static class ServiceCollectionExtensions
         {
             builder.Services.Configure<LocalEventOptions>(options =>
             {
-                options.EnableAuditing = false;
+                options.PublishTimeout = TimeSpan.FromSeconds(30);
             });
         }
 

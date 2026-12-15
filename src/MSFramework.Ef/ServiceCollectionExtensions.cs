@@ -1,8 +1,8 @@
 using System;
 using MicroserviceFramework.Auditing;
 using MicroserviceFramework.Domain;
-using MicroserviceFramework.Ef.Auditing;
 using MicroserviceFramework.Ef.Extensions;
+using MicroserviceFramework.Ef.Initializer;
 using MicroserviceFramework.Ef.Internal;
 using MicroserviceFramework.Ef.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -48,16 +48,18 @@ public static class ServiceCollectionExtensions
     extension(MicroserviceFrameworkBuilder builder)
     {
         /// <summary>
-        /// 启用 EF 审计存储，将审计日志写入指定 DbContext
+        /// 启用 EF 审计：注册审计配置（<see cref="AuditingOptions"/>），审计实体与业务变更
+        /// 由 <typeparamref name="TDbContext"/> 承载并在同一事务提交。
         /// </summary>
-        /// <typeparam name="TDbContext">审计存储使用的 DbContext 类型（须继承 <see cref="DbContextBase"/>，
+        /// <typeparam name="TDbContext">审计数据所在 DbContext 类型（须继承 <see cref="DbContextBase"/>，
         /// 审计保存走其直通入口）</typeparam>
         /// <returns>框架构建器</returns>
         public MicroserviceFrameworkBuilder UseEfAuditing<TDbContext>()
             where TDbContext : DbContextBase
         {
-            // EfUtilities.AuditingDbContextType = typeof(TDbContext);
-            builder.Services.AddScoped<IAuditingStore, EfAuditingStore<TDbContext>>();
+            // 注册审计配置（Core 类型，分层中立）：审计与业务同事务提交，
+            // 审计实体须映射在 TDbContext 的模型中（AttachAuditBatch 校验）
+            builder.Services.AddSingleton(new AuditingOptions { ContextType = typeof(TDbContext) });
             return builder;
         }
 
@@ -80,6 +82,9 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddEntityFrameworkExtension(this IServiceCollection services)
     {
         services.TryAddSingleton<IEntityConfigurationTypeFinder, EntityConfigurationTypeFinder>();
+        services.AddOptions<AggregateLoadOptions>();
+        services.TryAddSingleton<AggregateLoadDiagnostics>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IInitializer, AggregateLoadInitializer>());
         services.TryAddScoped<DbContextFactory>();
         services.TryAddScoped<IUnitOfWork, EfUnitOfWork>();
         services.TryAddScoped(typeof(IExternalEntityRepository<,>), typeof(ExternalEntityRepository<,>));

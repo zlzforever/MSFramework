@@ -92,12 +92,11 @@ internal sealed class EntityConfigurationTypeFinder : IEntityConfigurationTypeFi
             return;
         }
 
-        var sb = new StringBuilder();
-        sb.AppendLine("实体配置注册完成:");
+        var sb = new StringBuilder("实体配置注册完成:");
 
         foreach (var (dbContextType, configs) in _dbContextConfigs)
         {
-            sb.AppendLine($"  [{dbContextType.Name}] {string.Join(" | ", configs.Select(config => config.GetEntityType().Name))}");
+            sb.AppendLine().Append($"  [{dbContextType.Name}] {string.Join(" | ", configs.Select(config => config.GetEntityType().Name))}");
         }
 
         Defaults.Logger?.LogInformation(sb.ToString());

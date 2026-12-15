@@ -271,10 +271,6 @@ namespace Ordering.Infrastructure.Migrations
                         .HasColumnType("varchar(255)")
                         .HasColumnName("id");
 
-                    b.Property<string>("BuyerId")
-                        .HasColumnType("varchar(36)")
-                        .HasColumnName("buyer_id");
-
                     b.Property<string>("ConcurrencyStamp")
                         .IsConcurrencyToken()
                         .HasMaxLength(36)
@@ -357,8 +353,6 @@ namespace Ordering.Infrastructure.Migrations
                         .HasColumnName("test_id");
 
                     b.HasKey("Id");
-
-                    b.HasIndex("BuyerId");
 
                     b.HasIndex("CreationTime");
 
@@ -523,10 +517,6 @@ namespace Ordering.Infrastructure.Migrations
 
             modelBuilder.Entity("Ordering.Domain.AggregateRoots.Order.Order", b =>
                 {
-                    b.HasOne("Ordering.Domain.AggregateRoots.UserInfo", "Buyer")
-                        .WithMany()
-                        .HasForeignKey("BuyerId");
-
                     b.OwnsOne("Ordering.Domain.AggregateRoots.Order.Address", "Address", b1 =>
                         {
                             b1.Property<string>("OrderId")
@@ -562,6 +552,30 @@ namespace Ordering.Infrastructure.Migrations
                                 .HasMaxLength(20)
                                 .HasColumnType("varchar(20)")
                                 .HasColumnName("address_zip_code");
+
+                            b1.HasKey("OrderId");
+
+                            b1.ToTable("ordering_order");
+
+                            b1.WithOwner()
+                                .HasForeignKey("OrderId");
+                        });
+
+                    b.OwnsOne("Ordering.Domain.AggregateRoots.Order.BuyerSnapshot", "Buyer", b1 =>
+                        {
+                            b1.Property<string>("OrderId")
+                                .HasColumnType("varchar(255)")
+                                .HasColumnName("id");
+
+                            b1.Property<string>("Id")
+                                .HasMaxLength(36)
+                                .HasColumnType("varchar(36)")
+                                .HasColumnName("buyer_id");
+
+                            b1.Property<string>("Name")
+                                .HasMaxLength(255)
+                                .HasColumnType("varchar(255)")
+                                .HasColumnName("buyer_name");
 
                             b1.HasKey("OrderId");
 

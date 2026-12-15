@@ -9,7 +9,7 @@ namespace MicroserviceFramework.Common;
 /// </summary>
 /// <param name="data">响应数据</param>
 /// <typeparam name="T">数据类型</typeparam>
-public class ApiResult<T>(T data)
+public class ApiResult<T>(T data) : IApiResult
 {
     /// <summary>
     /// 是否成功

@@ -6,7 +6,6 @@ using MicroserviceFramework.Application;
 using MicroserviceFramework.Mediator;
 using Microsoft.EntityFrameworkCore;
 using Ordering.Domain;
-using Ordering.Domain.AggregateRoots;
 using Ordering.Domain.AggregateRoots.Order;
 using Ordering.Domain.Repositories.Order;
 using CatalogProduct = Ordering.Domain.AggregateRoots.Product;
@@ -57,7 +56,7 @@ public class CreateOrderCommandHandler(
             throw new OrderingDomainException("商品不存在或价格无效。");
         }
 
-        var order = Order.Create(UserInfo.Create(session.UserId, session.UserDisplayName),
+        var order = Order.Create(BuyerSnapshot.Create(session.UserId, session.UserDisplayName),
             new Address
             {
                 Street = command.Street, City = command.City, State = command.State,

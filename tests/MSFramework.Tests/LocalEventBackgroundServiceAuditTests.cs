@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -10,12 +9,14 @@ using MicroserviceFramework.Auditing;
 using MicroserviceFramework.Auditing.Model;
 using MicroserviceFramework.Domain;
 using MicroserviceFramework.Ef;
+using MicroserviceFramework.Ef.Extensions;
 using MicroserviceFramework.Extensions.DependencyInjection;
 using MicroserviceFramework.LocalEvent;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace MSFramework.Tests;
@@ -23,7 +24,7 @@ namespace MSFramework.Tests;
 /// <summary>
 /// <see cref="LocalEventBackgroundService"/> 审计链路回归测试：
 /// 验证后台事件处理循环将审计操作写入 <see cref="AuditOperationContext"/>（AsyncLocal）后，
-/// 启用审计的事件处理器保存变更时审计实体能被正常收集（Stage 16 AsyncLocal 迁移的回归点），
+/// 已注册审计配置的事件处理器保存变更时审计实体能被正常收集（Stage 16 AsyncLocal 迁移的回归点），
 /// 且每个事件处理完成（含异常路径）后执行流中的审计操作被清理，不泄漏到后续事件。
 /// </summary>
 public class LocalEventBackgroundServiceAuditTests
@@ -57,6 +58,7 @@ public class LocalEventBackgroundServiceAuditTests
 
         protected override void ApplyConfiguration(ModelBuilder modelBuilder)
         {
+            modelBuilder.ApplyAuditingConfiguration();
             modelBuilder.Entity<LocalEventAuditOrder>(builder =>
                 builder.Property(x => x.Id).HasMaxLength(36).IsRequired());
         }
@@ -261,7 +263,8 @@ public class LocalEventBackgroundServiceAuditTests
     /// <returns>测试宿主（后台服务已启动）</returns>
     private static async Task<TestHost> CreateHostAsync(
         bool enableAuditing, bool registerSession = true, bool startService = true,
-        bool registerAuditingStore = false, bool sessionFactoryReturnsNull = false)
+        bool sessionFactoryReturnsNull = false, TaskCompletionSource<Exception> auditFailure = null,
+        bool invalidAuditing = false)
     {
         var connection = new SqliteConnection("DataSource=:memory:");
         connection.Open();
@@ -270,7 +273,9 @@ public class LocalEventBackgroundServiceAuditTests
         services.AddLogging();
         services.AddMicroserviceFramework(x =>
         {
-            x.UseLocalEventPublisher(options => options.EnableAuditing = enableAuditing);
+            // 审计开关统一为"是否注册审计配置（AuditingOptions）"：enableAuditing=true 即注册，
+            // 与 HTTP 审计同一开关；invalidAuditing 模拟"已注册但未绑定业务上下文"的配置错误
+            x.UseLocalEventPublisher(options => options.PublishTimeout = TimeSpan.FromSeconds(30));
         });
         // 初始化框架（程序集扫描），AddEntityFrameworkExtension 依赖 Utils.Runtime 类型缓存
         services.AddSingleton(new DbContextSettings { UseUnderScoreCase = true, DatabaseType = "Sqlite" });
@@ -279,10 +284,19 @@ public class LocalEventBackgroundServiceAuditTests
         {
             services.AddScoped<ISession>(_ => sessionFactoryReturnsNull ? null : new TestSession());
         }
-        if (registerAuditingStore)
+
+        if (enableAuditing)
         {
-            services.AddScoped<IAuditingStore, CapturingLocalEventAuditingStore>();
+            services.AddSingleton(invalidAuditing
+                ? new AuditingOptions { ContextType = null }
+                : new AuditingOptions { ContextType = typeof(LocalEventAuditContext) });
         }
+
+        if (auditFailure != null)
+        {
+            services.AddSingleton<ILogger<LocalEventBackgroundService>>(new FailureLogger(auditFailure));
+        }
+
         services.AddDbContext<LocalEventAuditContext>(options => options.UseSqlite(connection));
         services.RemoveAll<LocalEventMissingHandler>();
 
@@ -304,6 +318,40 @@ public class LocalEventBackgroundServiceAuditTests
         }
 
         return new TestHost(provider, connection, backgroundService);
+    }
+
+    /// <summary>捕获后台审计配置错误（ContextType 未绑定），使测试能够等待处理结束。</summary>
+    private sealed class FailureLogger(TaskCompletionSource<Exception> failure) : ILogger<LocalEventBackgroundService>
+    {
+        public IDisposable BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception,
+            Func<TState, Exception, string> formatter)
+        {
+            if (exception is InvalidOperationException && exception.Message.Contains("审计配置"))
+            {
+                failure.TrySetResult(exception);
+            }
+        }
+    }
+
+    /// <summary>审计配置已注册但未绑定业务上下文（ContextType null）时，记录错误且不执行事件处理器。</summary>
+    [Fact]
+    public async Task AuditingConfigured_InvalidContextType_RejectsHandler()
+    {
+        var failure = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var host = await CreateHostAsync(enableAuditing: true, auditFailure: failure,
+            invalidAuditing: true);
+        var evt = new LocalEventAuditEvent { Order = 73 };
+        await host.Provider.GetRequiredService<IEventPublisher>().PublishAsync(evt);
+        var error = await failure.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.IsType<InvalidOperationException>(error);
+        Assert.False(evt.Processed.Task.IsCompleted);
+        using var scope = host.Provider.CreateScope();
+        var context = scope.ServiceProvider.GetRequiredService<LocalEventAuditContext>();
+        Assert.Empty(await context.Orders.AsNoTracking().ToListAsync());
+        Assert.Empty(await context.Set<AuditOperation>().AsNoTracking().ToListAsync());
     }
 
     /// <summary>
@@ -359,7 +407,7 @@ public class LocalEventBackgroundServiceAuditTests
     /// （Stage 16 AsyncLocal 迁移的回归点——后台服务路径实体收集不得丢失）
     /// </summary>
     [Fact]
-    public async Task EnableAuditing_EventHandlerSaveChanges_CollectsAuditEntities()
+    public async Task AuditingConfigured_EventHandlerSaveChanges_CollectsAuditEntities()
     {
         await using var host = await CreateHostAsync(enableAuditing: true);
         var publisher = host.Provider.GetRequiredService<IEventPublisher>();
@@ -382,56 +430,52 @@ public class LocalEventBackgroundServiceAuditTests
     }
 
     [Fact]
-    public async Task EnableAuditing_AfterBusinessCompletion_EndsAndPersistsAuditOperation()
+    public async Task AuditingConfigured_AfterBusinessCompletion_EndsAndPersistsAuditOperation()
     {
-        CapturingLocalEventAuditingStore.Reset();
         await using var host = await CreateHostAsync(
-            enableAuditing: true, registerAuditingStore: true);
+            enableAuditing: true);
         var publisher = host.Provider.GetRequiredService<IEventPublisher>();
 
         var evt = await PublishUntilProcessedAsync(publisher,
             order => new LocalEventAuditEvent { Order = order }, TimeSpan.FromSeconds(15));
 
-        await WaitUntilAsync(() => CapturingLocalEventAuditingStore.Captured.Count == 1,
+        await WaitUntilAsync(() => evt.ObservedOperation?.Entities.Count == 1,
             TimeSpan.FromSeconds(5));
 
-        var operation = Assert.Single(CapturingLocalEventAuditingStore.Captured);
-        Assert.Same(evt.ObservedOperation, operation);
+        var operation = evt.ObservedOperation;
         Assert.NotEqual(default, operation.EndTime);
         Assert.Single(operation.Entities);
+        using var queryScope = host.Provider.CreateScope();
+        var context = queryScope.ServiceProvider.GetRequiredService<LocalEventAuditContext>();
+        await WaitUntilAsync(() => context.Set<AuditOperation>().AsNoTracking().Any(), TimeSpan.FromSeconds(5));
+        Assert.True(await context.Orders.AnyAsync(order => order.Id == "ORDER-" + evt.Order));
     }
 
     [Fact]
-    public async Task EnableAuditing_AuditingStoreFailure_DoesNotLoseBusinessEvent()
+    public async Task AuditingConfigured_AuditWriteFailure_DoesNotCommitBusiness()
     {
-        CapturingLocalEventAuditingStore.Reset();
-        CapturingLocalEventAuditingStore.ThrowOnAdd = true;
-        try
-        {
-            await using var host = await CreateHostAsync(
-                enableAuditing: true, registerAuditingStore: true);
-            var publisher = host.Provider.GetRequiredService<IEventPublisher>();
-
-            var evt = await PublishUntilProcessedAsync(publisher,
-                order => new LocalEventAuditEvent { Order = order }, TimeSpan.FromSeconds(15));
-
-            Assert.NotNull(evt.ObservedOperation);
-            await WaitUntilAsync(() => CapturingLocalEventAuditingStore.Captured.Count == 1,
-                TimeSpan.FromSeconds(5));
-            Assert.Single(CapturingLocalEventAuditingStore.Captured);
-
-            using var queryScope = host.Provider.CreateScope();
-            var context = queryScope.ServiceProvider.GetRequiredService<LocalEventAuditContext>();
-            Assert.True(await context.Orders.AnyAsync(order => order.Id == "ORDER-" + evt.Order));
-        }
-        finally
-        {
-            CapturingLocalEventAuditingStore.ThrowOnAdd = false;
-        }
+        await using var host = await CreateHostAsync(enableAuditing: true, startService: false);
+        using var queryScope = host.Provider.CreateScope();
+        var context = queryScope.ServiceProvider.GetRequiredService<LocalEventAuditContext>();
+        var table = context.Model.FindEntityType(typeof(AuditOperation))!.GetTableName();
+        using var command = context.Database.GetDbConnection().CreateCommand();
+        command.CommandText =
+            $"CREATE TRIGGER FailAudit BEFORE INSERT ON \"{table}\" BEGIN SELECT RAISE(ABORT, 'audit failed'); END;";
+        await command.ExecuteNonQueryAsync();
+        await host.BackgroundService.StartAsync(CancellationToken.None);
+        var publisher = host.Provider.GetRequiredService<IEventPublisher>();
+        var evt = await PublishUntilProcessedAsync(publisher,
+            order => new LocalEventAuditEvent { Order = order }, TimeSpan.FromSeconds(15));
+        Assert.NotNull(evt.ObservedOperation);
+        // 下一事件被处理意味着前一事件的失败保存和清理已经结束。
+        await PublishUntilProcessedAsync(publisher,
+            order => new LocalEventAuditEvent { Order = 100 + order }, TimeSpan.FromSeconds(15));
+        Assert.False(await context.Orders.AnyAsync(order => order.Id == "ORDER-" + evt.Order));
+        Assert.Empty(await context.Set<AuditOperation>().ToListAsync());
     }
 
     [Fact]
-    public async Task EnableAuditing_RestoresPublishedSessionForEntityAuditFields()
+    public async Task AuditingConfigured_RestoresPublishedSessionForEntityAuditFields()
     {
         await using var host = await CreateHostAsync(enableAuditing: true);
         using var publishingScope = host.Provider.CreateScope();
@@ -455,7 +499,7 @@ public class LocalEventBackgroundServiceAuditTests
     /// 审计开启但宿主未注册 ISession 时，事件处理仍必须执行。
     /// </summary>
     [Fact]
-    public async Task EnableAuditing_WithoutSession_EventHandlerStillRuns()
+    public async Task AuditingConfigured_WithoutSession_EventHandlerStillRuns()
     {
         await using var host = await CreateHostAsync(enableAuditing: true, registerSession: false);
         var publisher = host.Provider.GetRequiredService<IEventPublisher>();
@@ -468,7 +512,7 @@ public class LocalEventBackgroundServiceAuditTests
     }
 
     [Fact]
-    public async Task EnableAuditing_RegisteredSessionWithoutSnapshot_EventHandlerStillRuns()
+    public async Task AuditingConfigured_RegisteredSessionWithoutSnapshot_EventHandlerStillRuns()
     {
         await using var host = await CreateHostAsync(
             enableAuditing: true, registerSession: true, sessionFactoryReturnsNull: true);
@@ -485,7 +529,7 @@ public class LocalEventBackgroundServiceAuditTests
     /// 未解析 handler 的事件不得把审计上下文泄漏给后续事件。
     /// </summary>
     [Fact]
-    public async Task EnableAuditing_MissingHandler_ContextValueClearedBeforeNextEvent()
+    public async Task AuditingConfigured_MissingHandler_ContextValueClearedBeforeNextEvent()
     {
         LocalEventAuditEventHandler.ObservedValueAtConstruction = null;
         // 本地事件审计操作经专用工厂创建（来源走 Source 字段，Method 不再承载 "Local"）
@@ -514,7 +558,7 @@ public class LocalEventBackgroundServiceAuditTests
     /// 后续事件在设置新审计操作之前（处理器实例化时）不得观察到上一事件的残留值
     /// </summary>
     [Fact]
-    public async Task EnableAuditing_AfterEventCompleted_ContextValueCleared()
+    public async Task AuditingConfigured_AfterEventCompleted_ContextValueCleared()
     {
         LocalEventAuditEventHandler.ObservedValueAtConstruction = null;
         await using var host = await CreateHostAsync(enableAuditing: true);
@@ -539,7 +583,7 @@ public class LocalEventBackgroundServiceAuditTests
     /// 后续事件在设置新审计操作之前（处理器实例化时）不得观察到残留值
     /// </summary>
     [Fact]
-    public async Task EnableAuditing_EventHandlerThrows_ContextValueCleared()
+    public async Task AuditingConfigured_EventHandlerThrows_ContextValueCleared()
     {
         LocalEventAuditEventHandler.ObservedValueAtConstruction = null;
         await using var host = await CreateHostAsync(enableAuditing: true);
@@ -563,7 +607,7 @@ public class LocalEventBackgroundServiceAuditTests
     /// 未启用审计时：事件处理器执行流中不得承载任何审计操作
     /// </summary>
     [Fact]
-    public async Task DisableAuditing_EventHandler_NoAuditOperationInContext()
+    public async Task AuditingNotConfigured_EventHandler_NoAuditOperationInContext()
     {
         await using var host = await CreateHostAsync(enableAuditing: false);
         var publisher = host.Provider.GetRequiredService<IEventPublisher>();
@@ -572,30 +616,5 @@ public class LocalEventBackgroundServiceAuditTests
             order => new LocalEventAuditEvent { Order = order }, TimeSpan.FromSeconds(15));
 
         Assert.Null(evt.ObservedOperation);
-    }
-}
-
-public sealed class CapturingLocalEventAuditingStore : IAuditingStore
-{
-    public static ConcurrentQueue<AuditOperation> Captured { get; } = new();
-
-    public static bool ThrowOnAdd { get; set; }
-
-    public static void Reset()
-    {
-        while (Captured.TryDequeue(out _))
-        {
-        }
-    }
-
-    public Task AddAsync(AuditOperation auditOperation)
-    {
-        Captured.Enqueue(auditOperation);
-        if (ThrowOnAdd)
-        {
-            throw new InvalidOperationException("模拟审计存储失败");
-        }
-
-        return Task.CompletedTask;
     }
 }

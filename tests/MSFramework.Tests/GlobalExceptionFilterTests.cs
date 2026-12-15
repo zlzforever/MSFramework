@@ -97,18 +97,61 @@ public class GlobalExceptionFilterTests
     }
 
     [Fact]
-    public void OnException_UsesGenericApiResultForUnhandledConflictException()
+    public void OnException_MapsConflictExceptionTo409()
     {
         var filter = CreateFilter();
-        var context = CreateExceptionContext(new MicroserviceFrameworkConflictException("资源状态冲突"));
+        // 业务冲突异常按类型契约映射 409：消息与业务码取自异常本身（与友好异常同一信任级别）
+        var context = CreateExceptionContext(new MicroserviceFrameworkConflictException(40001, "资源状态冲突"));
 
         filter.Invoke(context);
 
+        Assert.True(context.ExceptionHandled);
         var result = Assert.IsType<ObjectResult>(context.Result);
         var apiResult = Assert.IsType<ApiResult>(result.Value);
-        Assert.Equal(StatusCodes.Status500InternalServerError, result.StatusCode);
-        Assert.Equal(StatusCodes.Status500InternalServerError, apiResult.Code);
-        Assert.Equal("系统内部错误", apiResult.Msg);
+        Assert.Equal(StatusCodes.Status409Conflict, result.StatusCode);
+        Assert.False(apiResult.Success);
+        Assert.Equal(40001, apiResult.Code);
+        Assert.Equal("资源状态冲突", apiResult.Msg);
+        Assert.Null(apiResult.Data);
+    }
+
+    [Fact]
+    public void OnException_MapsWrappedConflictExceptionTo409()
+    {
+        var filter = CreateFilter();
+        // 业务冲突异常被业务代码 InnerException 包装后仍应命中（按异常链遍历识别）
+        var context = CreateExceptionContext(new InvalidOperationException(
+            "上层包装", new MicroserviceFrameworkConflictException("资源状态冲突")));
+
+        filter.Invoke(context);
+
+        Assert.True(context.ExceptionHandled);
+        var result = Assert.IsType<ObjectResult>(context.Result);
+        var apiResult = Assert.IsType<ApiResult>(result.Value);
+        Assert.Equal(StatusCodes.Status409Conflict, result.StatusCode);
+        Assert.Equal("资源状态冲突", apiResult.Msg);
+    }
+
+    [Fact]
+    public void OnException_TraverseDoesNotLoopOnCyclicInnerException()
+    {
+        var filter = CreateFilter();
+        // 异常链成环（InnerException 指回自身）不得死循环：
+        // 已访问集合保证每个异常实例只访问一次，遍历终止后按正常分支映射。
+        // Exception.InnerException 无 setter 且非虚属性，经私有字段 _innerException 构造自指环
+        var root = new MicroserviceFrameworkConflictException(40001, "冲突");
+        typeof(Exception).GetField("_innerException", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(root, root);
+
+        var context = CreateExceptionContext(root);
+
+        filter.Invoke(context);
+
+        Assert.True(context.ExceptionHandled);
+        var result = Assert.IsType<ObjectResult>(context.Result);
+        var apiResult = Assert.IsType<ApiResult>(result.Value);
+        Assert.Equal(StatusCodes.Status409Conflict, result.StatusCode);
+        Assert.Equal(40001, apiResult.Code);
     }
 
     [Fact]

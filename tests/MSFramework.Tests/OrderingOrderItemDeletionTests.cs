@@ -106,6 +106,22 @@ public class OrderingOrderItemDeletionTests
         Assert.False(physicalRow.IsDeleted);
     }
 
+    [Fact]
+    public async Task OrderBuyerSnapshot_IsPersistedWithOrder()
+    {
+        using var host = CreateHost();
+        var (orderId, _) = await SeedOrderAsync(host, "buyer-snapshot");
+
+        using var scope = host.Provider.CreateScope();
+        var context = scope.ServiceProvider.GetRequiredService<OrderingContext>();
+        var order = await context.Set<Order>()
+            .AsNoTracking()
+            .SingleAsync(x => x.Id == orderId);
+
+        Assert.Equal("buyer-snapshot", order.Buyer.Id);
+        Assert.Equal("Test User", order.Buyer.Name);
+    }
+
     private static TestHost CreateHost()
     {
         var settings = LoadApiDatabaseSettings();
@@ -165,7 +181,7 @@ public class OrderingOrderItemDeletionTests
         }
 
         var order = Order.Create(
-            UserInfo.Create(userId, "Test User"),
+            BuyerSnapshot.Create(userId, "Test User"),
             new Address
             {
                 City = "City",

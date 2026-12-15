@@ -33,11 +33,20 @@ public static class DbContextSettingsExtensions
             return settings;
         }
 
-        // 兼容：列表格式
+        // 兼容：列表格式。类型匹配按两条路径，与字典格式（Key = 类型全名）保持同一约定：
+        // 1) 直接以类型全名（FullName）字符串比较——旧实现用 Type.GetType 解析纯全名，
+        //    它只搜索调用程序集（MSFramework.Ef）与核心库，用户应用程序集里的 DbContext
+        //    类型恒返回 null，导致列表格式永不匹配、误抛"未找到 xxx 的数据库配置"；
+        // 2) Type.GetType 兜底解析——覆盖程序集限定名写法（含短形式
+        //    "Type, AssemblyName"，如样例 API 的 appsettings.Development.json，以及完整 AQN），
+        //    目标程序集即承载 DbContext 的应用集，运行期必然已加载，可解析成功
         var list = section.Get<List<DbContextSettings>>();
         if (list is { Count: > 0 })
         {
-            var match = list.FirstOrDefault(x => Type.GetType(x.DbContextTypeName) == typeof(TContext));
+            var match = list.FirstOrDefault(x =>
+                x.DbContextTypeName == typeof(TContext).FullName ||
+                (x.DbContextTypeName != null &&
+                 Type.GetType(x.DbContextTypeName, throwOnError: false) == typeof(TContext)));
             if (match != null)
             {
                 return match;

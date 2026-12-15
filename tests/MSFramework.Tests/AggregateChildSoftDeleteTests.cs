@@ -8,6 +8,7 @@ using MicroserviceFramework.Application;
 using MicroserviceFramework.Domain;
 using MicroserviceFramework.Ef;
 using MicroserviceFramework.Ef.Extensions;
+using MicroserviceFramework.Ef.Repositories;
 using MicroserviceFramework.Extensions.DependencyInjection;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -289,6 +290,68 @@ public class AggregateChildSoftDeleteTests
         provider.GetRequiredService<AggregateChildContext>().Database.EnsureCreated();
 
         return new TestHost(provider, connection);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DeleteAggregate_RejectsFilteredOrLocallyRemovedChildren(bool filtered)
+    {
+        using var host = CreateHost(new UpdateRecorder());
+        using (var scope = host.Provider.CreateScope())
+        {
+            var context = scope.ServiceProvider.GetRequiredService<AggregateChildContext>();
+            var root = new SoftDeleteOrder("order");
+            root.AddItem(new SoftDeleteOrderItem("first", "first"));
+            root.AddItem(new SoftDeleteOrderItem("second", "second"));
+            context.Orders.Add(root);
+            await context.SaveChangesAsync();
+        }
+
+        using var actionScope = host.Provider.CreateScope();
+        var actionContext = actionScope.ServiceProvider.GetRequiredService<AggregateChildContext>();
+        var query = filtered
+            ? actionContext.Orders.Include(x => x.Items.Where(item => item.Id == "first"))
+            : actionContext.Orders.Include(x => x.Items);
+        var loaded = await query.SingleAsync();
+        if (!filtered)
+        {
+            Assert.True(loaded.DeleteItem("second"));
+        }
+
+        var repository = new EfRepository<SoftDeleteOrder, string>(new DbContextFactory(actionScope.ServiceProvider));
+        Assert.Throws<InvalidOperationException>(() => repository.Delete(loaded));
+        Assert.Single(loaded.Items);
+        Assert.Equal(EntityState.Unchanged, actionContext.Entry(loaded).State);
+    }
+
+    [Fact]
+    public async Task DeleteAggregate_AllLoadedChildren_AreSoftDeleted()
+    {
+        using var host = CreateHost(new UpdateRecorder());
+        using (var scope = host.Provider.CreateScope())
+        {
+            var context = scope.ServiceProvider.GetRequiredService<AggregateChildContext>();
+            var root = new SoftDeleteOrder("order");
+            root.AddItem(new SoftDeleteOrderItem("first", "first"));
+            root.AddItem(new SoftDeleteOrderItem("second", "second"));
+            context.Orders.Add(root);
+            await context.SaveChangesAsync();
+        }
+
+        using (var scope = host.Provider.CreateScope())
+        {
+            var context = scope.ServiceProvider.GetRequiredService<AggregateChildContext>();
+            var repository = new EfRepository<SoftDeleteOrder, string>(new DbContextFactory(scope.ServiceProvider));
+            var root = await repository.FindAsync("order");
+            repository.Delete(root);
+            await context.SaveChangesAsync();
+        }
+
+        using var verify = host.Provider.CreateScope();
+        var verifyContext = verify.ServiceProvider.GetRequiredService<AggregateChildContext>();
+        Assert.Empty(await verifyContext.OrderItems.ToListAsync());
+        Assert.Equal(2, await verifyContext.OrderItems.IgnoreQueryFilters().CountAsync(item => item.IsDeleted));
     }
 
     /// <summary>

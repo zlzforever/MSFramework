@@ -2,8 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using MicroserviceFramework.Common;
+using MicroserviceFramework.AspNetCore.Extensions;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.Extensions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Logging;
@@ -34,6 +34,7 @@ internal class GlobalExceptionFilter(ILogger<GlobalExceptionFilter> logger) : IE
     /// 捕获异常并转换为统一响应格式：
     /// <see cref="UnauthorizedAccessException"/> → 403，
     /// <see cref="MicroserviceFrameworkFriendlyException"/> → 200 + 错误信息，
+    /// <see cref="MicroserviceFrameworkConflictException"/>（业务冲突）→ 409 + 业务错误码与冲突说明，
     /// EF Core <c>DbUpdateConcurrencyException</c>（乐观锁并发冲突，按类型全名识别）→ 409 + 统一提示，
     /// <see cref="OperationCanceledException"/> → 仅当 <c>RequestAborted</c> 已取消（客户端断开/
     /// 关停中止）时视为客户端取消，不构造响应仅降级记日志；内部超时等其他取消仍按 500 处理，
@@ -65,7 +66,7 @@ internal class GlobalExceptionFilter(ILogger<GlobalExceptionFilter> logger) : IE
             logger.LogError(exception,
                 "请求 {Method} {Url} 返回 {StatusCode}",
                 context.HttpContext.Request.Method,
-                context.HttpContext.Request.GetDisplayUrl(),
+                context.HttpContext.Request.GetRedactedDisplayUrl(),
                 StatusCodes.Status403Forbidden);
         }
         else if (FindFriendlyException(exception) is { } friendlyException)
@@ -84,8 +85,31 @@ internal class GlobalExceptionFilter(ILogger<GlobalExceptionFilter> logger) : IE
             logger.LogWarning(friendlyException,
                 "请求 {Method} {Url} 返回 {StatusCode}",
                 context.HttpContext.Request.Method,
-                context.HttpContext.Request.GetDisplayUrl(),
+                context.HttpContext.Request.GetRedactedDisplayUrl(),
                 StatusCodes.Status200OK);
+        }
+        else if (FindConflictException(exception) is { } conflictException)
+        {
+            // 业务冲突异常（MicroserviceFrameworkConflictException）：按类型契约映射 409。
+            // 消息与业务码取自异常本身（与友好异常同一信任级别：由业务方显式撰写，
+            // 不按内部异常脱敏）；Code 沿用业务码语义而非 HTTP 状态码——与友好异常分支
+            // "业务异常携带自有错误码"的约定保持一致，客户端可凭 code 细分冲突类型
+            context.Result = new ObjectResult(new ApiResult
+            {
+                Success = false,
+                Msg = conflictException.Message,
+                Code = conflictException.Code,
+                Data = null
+            })
+            {
+                StatusCode = StatusCodes.Status409Conflict
+            };
+
+            logger.LogWarning(conflictException,
+                "请求 {Method} {Url} 返回 {StatusCode}",
+                context.HttpContext.Request.Method,
+                context.HttpContext.Request.GetRedactedDisplayUrl(),
+                StatusCodes.Status409Conflict);
         }
         else if (FindExceptionByTypeName(exception, DbUpdateConcurrencyExceptionTypeName) != null)
         {
@@ -106,7 +130,7 @@ internal class GlobalExceptionFilter(ILogger<GlobalExceptionFilter> logger) : IE
             logger.LogWarning(exception,
                 "请求 {Method} {Url} 乐观锁并发冲突，返回 {StatusCode}",
                 context.HttpContext.Request.Method,
-                context.HttpContext.Request.GetDisplayUrl(),
+                context.HttpContext.Request.GetRedactedDisplayUrl(),
                 StatusCodes.Status409Conflict);
         }
         else if (exception is OperationCanceledException
@@ -122,7 +146,7 @@ internal class GlobalExceptionFilter(ILogger<GlobalExceptionFilter> logger) : IE
             logger.LogDebug(exception,
                 "请求 {Method} {Url} 已被客户端取消",
                 context.HttpContext.Request.Method,
-                context.HttpContext.Request.GetDisplayUrl());
+                context.HttpContext.Request.GetRedactedDisplayUrl());
             return;
         }
         else
@@ -141,7 +165,7 @@ internal class GlobalExceptionFilter(ILogger<GlobalExceptionFilter> logger) : IE
             logger.LogError(exception,
                 "请求 {Method} {Url} 返回 {StatusCode}",
                 context.HttpContext.Request.Method,
-                context.HttpContext.Request.GetDisplayUrl(),
+                context.HttpContext.Request.GetRedactedDisplayUrl(),
                 StatusCodes.Status500InternalServerError);
         }
 
@@ -159,11 +183,15 @@ internal class GlobalExceptionFilter(ILogger<GlobalExceptionFilter> logger) : IE
     private static IEnumerable<Exception> Traverse(Exception exception)
     {
         var stack = new Stack<Exception>();
+        // 已访问集合（引用相等）：防御异常链成环（如自定义 InnerException 指回自身或循环引用）
+        // 触发无限循环——那会把本应 500 的请求变成永久挂起；Exception 未重写 Equals，
+        // HashSet 默认按引用判等，与遍历语义一致，同一异常实例只访问一次
+        var visited = new HashSet<Exception>();
         stack.Push(exception);
         while (stack.Count > 0)
         {
             var current = stack.Pop();
-            if (current == null)
+            if (current == null || !visited.Add(current))
             {
                 continue;
             }
@@ -211,5 +239,19 @@ internal class GlobalExceptionFilter(ILogger<GlobalExceptionFilter> logger) : IE
         return Traverse(exception)
             .FirstOrDefault(current => current is MicroserviceFrameworkFriendlyException)
             as MicroserviceFrameworkFriendlyException;
+    }
+
+    /// <summary>
+    /// 深度遍历异常链查找 <see cref="MicroserviceFrameworkConflictException"/>，
+    /// 支持任意嵌套深度的 InnerException 包装与 <see cref="AggregateException"/> 多内层展开，
+    /// 找不到返回 null
+    /// </summary>
+    /// <param name="exception">根异常</param>
+    /// <returns>异常链中的业务冲突异常，不存在时返回 null</returns>
+    private static MicroserviceFrameworkConflictException FindConflictException(Exception exception)
+    {
+        return Traverse(exception)
+            .FirstOrDefault(current => current is MicroserviceFrameworkConflictException)
+            as MicroserviceFrameworkConflictException;
     }
 }

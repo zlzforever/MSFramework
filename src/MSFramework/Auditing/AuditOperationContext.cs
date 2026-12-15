@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 using MicroserviceFramework.Auditing.Model;
 
@@ -23,6 +24,14 @@ namespace MicroserviceFramework.Auditing;
 public static class AuditOperationContext
 {
     private static readonly AsyncLocal<AuditOperation> CurrentAuditOperation = new();
+    private static readonly AsyncLocal<Type> CurrentContextType = new();
+
+    /// <summary>获取或设置当前审计所要求的业务上下文类型；结束执行流时须清除。</summary>
+    public static Type ContextType
+    {
+        get => CurrentContextType.Value;
+        set => CurrentContextType.Value = value;
+    }
 
     /// <summary>
     /// 获取或设置当前执行流的审计操作；无审计操作时返回 null。

@@ -1,5 +1,4 @@
 ﻿using System.Collections.Generic;
-using Ordering.Domain.AggregateRoots;
 using Ordering.Domain.AggregateRoots.Order;
 
 namespace Ordering.Application.Dto;
@@ -24,9 +23,9 @@ public class OrderDto
     public OrderStatus Status { get; set; }
 
     /// <summary>
-    /// 购买人员
+    /// 下单时的购买人快照
     /// </summary>
-    public UserInfo Buyer { get; set; }
+    public BuyerSnapshot Buyer { get; set; }
 
     public string Description { get; set; }
 

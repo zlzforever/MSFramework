@@ -100,18 +100,42 @@ public class CreateOrderSecurityTests
 
         /// <inheritdoc/>
         public void Add(Order entity) => Added = entity;
+
+        public Task AddAsync(Order entity, CancellationToken cancellationToken = default)
+        {
+            throw new NotImplementedException();
+        }
+
         /// <inheritdoc/>
         public Task AddAsync(Order entity) { Add(entity); return Task.CompletedTask; }
         /// <inheritdoc/>
         public void Delete(Order entity) => throw new NotSupportedException();
+
+        public Task DeleteAsync(Order entity, CancellationToken cancellationToken = default)
+        {
+            throw new NotImplementedException();
+        }
+
         /// <inheritdoc/>
         public Task DeleteAsync(Order entity) => throw new NotSupportedException();
         /// <inheritdoc/>
         public Order Find(string id) => throw new NotSupportedException();
+
+        public Task<Order> FindAsync(string id, CancellationToken cancellationToken = default)
+        {
+            throw new NotImplementedException();
+        }
+
         /// <inheritdoc/>
         public Task<Order> FindAsync(string id) => throw new NotSupportedException();
         /// <inheritdoc/>
         public void Delete(string id) => throw new NotSupportedException();
+
+        public Task DeleteAsync(string id, CancellationToken cancellationToken = default)
+        {
+            throw new NotImplementedException();
+        }
+
         /// <inheritdoc/>
         public Task DeleteAsync(string id) => throw new NotSupportedException();
         /// <inheritdoc/>

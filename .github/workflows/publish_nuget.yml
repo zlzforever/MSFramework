@@ -1,0 +1,70 @@
+# 通过 nuget.org 可信发布（Trusted Publishing）推送包：使用 GitHub Actions 签发的 OIDC 短期凭据，
+# 无需在仓库中保存长期 API Key。
+# 文档: https://learn.microsoft.com/zh-cn/nuget/nuget-org/trusted-publishing
+#
+# nuget.org 侧的受信任发布策略必须与以下信息一致（不区分大小写）：
+#   Repository Owner: zlzforever
+#   Repository:       MSFramework        <- 仓库名，不是 owner！
+#   Workflow:         publish_nuget.yml  <- 仅文件名，不含 .github/workflows/ 路径
+#   Environment:      release            <- 策略填了环境时，下面的 job 必须声明同名 environment
+#   Owner / Scopes / Glob Patterns: 按需配置
+
+name: Publish NuGet packages
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+jobs:
+  publish:
+    name: Build, pack & push to nuget.org
+    runs-on: ubuntu-latest
+    # 必须与 nuget.org 策略中的 Environment 一致，OIDC token 的 environment claim 参与策略匹配
+    environment: release
+    permissions:
+      # 允许本 job 请求 GitHub OIDC 令牌，用于向 nuget.org 换取 1 小时有效的临时 API Key
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore
+
+      # 框架项目均开启 GeneratePackageOnBuild=true，Release 构建即产出 nupkg（位于 src/*/bin/Release/）
+      - name: Build (Release)
+        run: dotnet build -c Release --no-restore
+
+      # 用 OIDC 令牌换取临时 API Key（有效期 1 小时，一次性，在推送前一刻请求）
+      - name: NuGet login (OIDC → temp API key)
+        uses: NuGet/login@v1
+        id: login
+        with:
+          # nuget.org 用户名（Profile 名称，不是邮箱）
+          user: zlzforever
+
+      - name: Push packages to nuget.org
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          # 推送全部框架包；排除 Sample 示例应用，src/ 下新增框架项目后自动被感知
+          mapfile -t packages < <(find src -path 'src/Sample' -prune -o -name '*.nupkg' -print | sort)
+          if [ "${#packages[@]}" -eq 0 ]; then
+            echo "::error::未找到任何 .nupkg，请检查构建输出" >&2
+            exit 1
+          fi
+          printf '待发布包:\n%s\n' "${packages[@]}"
+          for pkg in "${packages[@]}"; do
+            dotnet nuget push "$pkg" \
+              --source https://api.nuget.org/v3/index.json \
+              --api-key "$NUGET_API_KEY" \
+              --skip-duplicate
+          done

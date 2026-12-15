@@ -43,7 +43,8 @@ public interface IRepository<TAggregateRoot> : IRepository
     /// 添加新聚合根
     /// </summary>
     /// <param name="entity">Inserted entity</param>
-    Task AddAsync(TAggregateRoot entity);
+    /// <param name="cancellationToken">取消令牌</param>
+    Task AddAsync(TAggregateRoot entity, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 删除聚合根
@@ -55,7 +56,8 @@ public interface IRepository<TAggregateRoot> : IRepository
     /// 删除聚合根
     /// </summary>
     /// <param name="entity">Entity to be deleted</param>
-    Task DeleteAsync(TAggregateRoot entity);
+    /// <param name="cancellationToken">取消令牌</param>
+    Task DeleteAsync(TAggregateRoot entity, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -78,7 +80,8 @@ public interface IRepository<TAggregateRoot, in TKey> : IRepository
     /// 添加新聚合根
     /// </summary>
     /// <param name="entity">Inserted entity</param>
-    Task AddAsync(TAggregateRoot entity);
+    /// <param name="cancellationToken">取消令牌</param>
+    Task AddAsync(TAggregateRoot entity, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 删除聚合根
@@ -90,7 +93,8 @@ public interface IRepository<TAggregateRoot, in TKey> : IRepository
     /// 删除聚合根
     /// </summary>
     /// <param name="entity">Entity to be deleted</param>
-    Task DeleteAsync(TAggregateRoot entity);
+    /// <param name="cancellationToken">取消令牌</param>
+    Task DeleteAsync(TAggregateRoot entity, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 通过主键查找聚合根
@@ -103,8 +107,9 @@ public interface IRepository<TAggregateRoot, in TKey> : IRepository
     /// 通过主键查找聚合根
     /// </summary>
     /// <param name="id">Primary key of the entity to get</param>
+    /// <param name="cancellationToken">取消令牌</param>
     /// <returns>Entity</returns>
-    Task<TAggregateRoot> FindAsync(TKey id);
+    Task<TAggregateRoot> FindAsync(TKey id, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 通过主键删除聚合根
@@ -116,5 +121,6 @@ public interface IRepository<TAggregateRoot, in TKey> : IRepository
     /// 通过主键删除聚合根
     /// </summary>
     /// <param name="id">Primary key of the entity</param>
-    Task DeleteAsync(TKey id);
+    /// <param name="cancellationToken">取消令牌</param>
+    Task DeleteAsync(TKey id, CancellationToken cancellationToken = default);
 }

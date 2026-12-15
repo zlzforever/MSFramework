@@ -7,6 +7,7 @@ using MicroserviceFramework.Auditing;
 using MicroserviceFramework.Auditing.Model;
 using MicroserviceFramework.Domain;
 using MicroserviceFramework.Ef;
+using MicroserviceFramework.Ef.Extensions;
 using MicroserviceFramework.Extensions.DependencyInjection;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -52,6 +53,7 @@ public class AuditOperationAsyncLocalFlowTests
 
         protected override void ApplyConfiguration(ModelBuilder modelBuilder)
         {
+            modelBuilder.ApplyAuditingConfiguration();
             modelBuilder.Entity<AuditFlowOrder>(builder =>
                 builder.Property(x => x.Id).HasMaxLength(36).IsRequired());
         }

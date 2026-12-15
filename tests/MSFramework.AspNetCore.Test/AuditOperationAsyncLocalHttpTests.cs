@@ -10,6 +10,7 @@ using MicroserviceFramework.Auditing.Model;
 using MicroserviceFramework.AspNetCore.Filters;
 using MicroserviceFramework.Domain;
 using MicroserviceFramework.Ef;
+using MicroserviceFramework.Ef.Extensions;
 using MicroserviceFramework.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -18,6 +19,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Xunit;
 
 namespace MSFramework.AspNetCore.Test;
@@ -25,7 +27,7 @@ namespace MSFramework.AspNetCore.Test;
 /// <summary>
 /// 审计操作 AsyncLocal 承载的 HTTP 全链路回归测试：
 /// 验证 Audit 过滤器将审计操作写入 <see cref="AuditOperationContext"/>（AsyncLocal）后，
-/// 真实 <see cref="EfUnitOfWork"/> 保存回调能收集变更实体，结果阶段保存到审计存储；
+/// 真实 <see cref="EfUnitOfWork"/> 保存时将业务实体和审计记录一起提交；
 /// 以及顺序请求之间审计操作不串扰（清理语义生效）。
 /// </summary>
 public class AuditOperationAsyncLocalHttpTests : IDisposable
@@ -39,7 +41,6 @@ public class AuditOperationAsyncLocalHttpTests : IDisposable
     {
         AuditFlowHttpSettings.ObservedOperationIds.Clear();
         AuditFlowHttpSettings.NextOrderId = 1;
-        CapturingAuditingStore.Reset();
 
         _connection = new SqliteConnection("DataSource=:memory:");
         _connection.Open();
@@ -65,7 +66,7 @@ public class AuditOperationAsyncLocalHttpTests : IDisposable
 
     /// <summary>
     /// 完整审计链路：写请求经 Audit 过滤器设置 AsyncLocal 审计操作后，
-    /// UnitOfWork 过滤器保存时收集变更实体，结果阶段将含实体的审计操作写入审计存储
+    /// UnitOfWork 过滤器保存时收集变更实体并写入审计表
     /// </summary>
     [Fact]
     public async Task FullChain_CollectsEntitiesAndSavesToStore()
@@ -74,7 +75,9 @@ public class AuditOperationAsyncLocalHttpTests : IDisposable
 
         Assert.Equal(200, (int)response.StatusCode);
 
-        var captured = Assert.Single(CapturingAuditingStore.Captured);
+        var captured = Assert.Single(GetAuditOperations());
+        Assert.Equal("/audit-flow/create", captured.Path);
+        Assert.Null(captured.QueryString);
         var entity = Assert.Single(captured.Entities);
         Assert.Equal("ORD-HTTP-1", entity.EntityId);
         Assert.Equal(OperationType.Add, entity.OperationType);
@@ -83,6 +86,26 @@ public class AuditOperationAsyncLocalHttpTests : IDisposable
         // Action 中观察到的执行流审计操作必须与最终落库的是同一个实例
         var observedId = Assert.Single(AuditFlowHttpSettings.ObservedOperationIds);
         Assert.Equal(captured.Id, observedId);
+    }
+
+    /// <summary>验证审计路径与查询字符串分开保存，查询参数按敏感词脱敏。</summary>
+    [Fact]
+    public async Task FullChain_RedactsSensitiveQueryParameters()
+    {
+        var response = await _client.PostAsync(
+            "/audit-flow/create?To%6ben=first&token=second&access_key=third&auth=fourth&sign=fifth&page=2",
+            new StringContent(""));
+
+        Assert.Equal(200, (int)response.StatusCode);
+        var captured = Assert.Single(GetAuditOperations());
+        Assert.Equal("/audit-flow/create", captured.Path);
+        foreach (var value in new[] { "first", "second", "third", "fourth", "fifth" })
+        {
+            Assert.DoesNotContain(value, captured.QueryString);
+        }
+
+        Assert.Contains("page=2", captured.QueryString);
+        Assert.Equal(5, captured.QueryString.Split("[REDACTED]").Length - 1);
     }
 
     /// <summary>
@@ -98,11 +121,12 @@ public class AuditOperationAsyncLocalHttpTests : IDisposable
         Assert.Equal(200, (int)firstResponse.StatusCode);
         Assert.Equal(200, (int)secondResponse.StatusCode);
 
-        Assert.Equal(2, CapturingAuditingStore.Captured.Count);
+        var operations = GetAuditOperations();
+        Assert.Equal(2, operations.Count);
         Assert.Equal(2, AuditFlowHttpSettings.ObservedOperationIds.Count);
 
-        var firstCaptured = CapturingAuditingStore.Captured[0];
-        var secondCaptured = CapturingAuditingStore.Captured[1];
+        var firstCaptured = operations.Single(operation => operation.Id == AuditFlowHttpSettings.ObservedOperationIds[0]);
+        var secondCaptured = operations.Single(operation => operation.Id == AuditFlowHttpSettings.ObservedOperationIds[1]);
 
         // 两个请求各自持有独立的审计操作，互不串扰
         Assert.NotSame(firstCaptured, secondCaptured);
@@ -112,6 +136,36 @@ public class AuditOperationAsyncLocalHttpTests : IDisposable
         // 各请求的变更实体只收集到各自请求的审计操作上
         Assert.Equal("ORD-HTTP-1", Assert.Single(firstCaptured.Entities).EntityId);
         Assert.Equal("ORD-HTTP-2", Assert.Single(secondCaptured.Entities).EntityId);
+    }
+
+    /// <summary>非事务型审计存储配置不得执行或提交 HTTP 业务操作。</summary>
+    [Fact]
+    public async Task NonTransactionalStore_RejectsRequestBeforeBusinessChanges()
+    {
+        using var server = new TestServer(new WebHostBuilder()
+            .UseStartup<AuditFlowHttpStartup>()
+            .ConfigureTestServices(services =>
+            {
+                services.RemoveAll<AuditingOptions>();
+                services.AddScoped<AuditingOptions>(_ => new AuditingOptions { ContextType = null });
+            }));
+        using var client = server.CreateClient();
+        HttpResponseMessage response = null;
+        var exception = await Record.ExceptionAsync(async () =>
+            response = await client.PostAsync("/audit-flow/create", new StringContent("")));
+
+        Assert.True(exception is InvalidOperationException || response?.StatusCode == System.Net.HttpStatusCode.InternalServerError);
+        Assert.Empty(AuditFlowHttpSettings.ObservedOperationIds);
+        using var scope = server.Host.Services.CreateScope();
+        var context = scope.ServiceProvider.GetRequiredService<AuditFlowHttpContext>();
+        Assert.Empty(await context.Orders.AsNoTracking().ToListAsync());
+    }
+
+    private List<AuditOperation> GetAuditOperations()
+    {
+        using var scope = _server.Host.Services.CreateScope();
+        return scope.ServiceProvider.GetRequiredService<AuditFlowHttpContext>()
+            .Set<AuditOperation>().Include(operation => operation.Entities).ToList();
     }
 }
 
@@ -179,6 +233,7 @@ public class AuditFlowHttpContext(DbContextOptions<AuditFlowHttpContext> options
     /// <inheritdoc />
     protected override void ApplyConfiguration(ModelBuilder modelBuilder)
     {
+        modelBuilder.ApplyAuditingConfiguration();
         modelBuilder.Entity<AuditFlowOrder>(builder =>
             builder.Property(x => x.Id).HasMaxLength(36).IsRequired());
     }
@@ -239,7 +294,7 @@ public class AuditFlowHttpStartup
         services.AddEntityFrameworkExtension();
 
         services.AddScoped<ISession>(_ => new FakeSession());
-        services.AddScoped<IAuditingStore>(_ => new CapturingAuditingStore());
+        services.AddSingleton(new AuditingOptions { ContextType = typeof(AuditFlowHttpContext) });
     }
 
     /// <summary>配置请求管道：路由到控制器</summary>
@@ -249,27 +304,5 @@ public class AuditFlowHttpStartup
     {
         app.UseRouting();
         app.UseEndpoints(builder => { builder.MapControllers(); });
-    }
-}
-
-/// <summary>捕获审计操作的测试审计存储：记录每次保存的审计操作供断言</summary>
-public sealed class CapturingAuditingStore : IAuditingStore
-{
-    /// <summary>已捕获的审计操作集合（每用例开始前清空）</summary>
-    public static List<AuditOperation> Captured { get; } = [];
-
-    /// <summary>清空捕获集合</summary>
-    public static void Reset()
-    {
-        Captured.Clear();
-    }
-
-    /// <summary>记录审计操作并返回已完成任务</summary>
-    /// <param name="auditOperation">审计操作</param>
-    /// <returns>已完成的任务</returns>
-    public Task AddAsync(AuditOperation auditOperation)
-    {
-        Captured.Add(auditOperation);
-        return Task.CompletedTask;
     }
 }

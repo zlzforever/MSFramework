@@ -2,28 +2,29 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using MicroserviceFramework;
 using MicroserviceFramework.Domain;
 using MicroserviceFramework.Ef;
+using MicroserviceFramework.Ef.Extensions;
 using MicroserviceFramework.Ef.Repositories;
 using MicroserviceFramework.Extensions.DependencyInjection;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace MSFramework.Tests;
 
 /// <summary>
 /// 仓储按主键删除回归测试：
-/// 验证 <c>Delete(TKey)</c>/<c>DeleteAsync(TKey)</c> 以裸 <c>DbSet</c> 最小点查定位实体
-/// （不经过 <c>Store</c>、不 Include 任何导航属性，ChangeTracker 仅含父实体），
+/// 验证按主键删除会递归加载聚合，客户端级联不依赖事先跟踪的子项数量。
 /// 查询遵循全局查询过滤器：软删除行被隐藏视为不存在，不绕过租户隔离等其他过滤器。
 /// </summary>
 public class RepositoryDeletePointQueryTests
 {
     /// <summary>
-    /// 无审计接口的父聚合（物理删除），带集合导航（验证删除不加载导航）
+    /// 无审计接口的父聚合（物理删除），带集合导航
     /// </summary>
     public class Order : EntityBase<string>, IAggregateRoot<string>
     {
@@ -40,6 +41,8 @@ public class RepositoryDeletePointQueryTests
         /// 子集合导航
         /// </summary>
         public List<Child> Children { get; set; } = [];
+        public List<Child> History { get; set; } = [];
+        public List<SoftOrder> RelatedOrders { get; set; } = [];
     }
 
     /// <summary>
@@ -56,6 +59,8 @@ public class RepositoryDeletePointQueryTests
         /// </summary>
         public string OrderId { get; set; }
 
+        public List<Child> Descendants { get; set; } = [];
+
         /// <summary>
         /// 名称
         /// </summary>
@@ -70,6 +75,8 @@ public class RepositoryDeletePointQueryTests
         public SoftOrder(string id) : base(id)
         {
         }
+
+        public List<SoftChild> Children { get; set; } = [];
 
         /// <summary>
         /// 名称
@@ -98,6 +105,18 @@ public class RepositoryDeletePointQueryTests
         }
     }
 
+    public class SoftChild(int id) : DeletionEntity<int>(id)
+    {
+        public string OrderId { get; set; }
+        public SoftOrder Order { get; set; }
+        public List<Detail> Details { get; set; } = [];
+    }
+
+    public class Detail(int id) : DeletionEntity<int>(id)
+    {
+        public int ChildId { get; set; }
+    }
+
     /// <summary>
     /// 测试用 DbContext
     /// </summary>
@@ -114,26 +133,33 @@ public class RepositoryDeletePointQueryTests
             modelBuilder.Entity<Order>(builder =>
             {
                 builder.Property(x => x.Id).HasMaxLength(36).IsRequired();
-                builder.HasMany(x => x.Children).WithOne().HasForeignKey(x => x.OrderId).IsRequired();
+                builder.HasMany(x => x.Children).WithOne().HasForeignKey(x => x.OrderId)
+                    .IsRequired().OnDelete(DeleteBehavior.ClientCascade);
+                builder.HasMany(x => x.History).WithOne().HasForeignKey("HistoryOrderId");
+                builder.Navigation(x => x.History).ExcludeFromAggregate();
+                builder.HasMany(x => x.RelatedOrders).WithOne().HasForeignKey("RelatedOrderId");
             });
+            modelBuilder.Entity<Child>().HasMany(x => x.Descendants).WithOne().HasForeignKey("ParentId");
             modelBuilder.Entity<Child>(builder => builder.Property(x => x.Id).IsRequired());
-            modelBuilder.Entity<SoftOrder>(builder => builder.Property(x => x.Id).HasMaxLength(36).IsRequired());
+            modelBuilder.Entity<SoftOrder>(builder =>
+            {
+                builder.Property(x => x.Id).HasMaxLength(36).IsRequired();
+                builder.HasMany(x => x.Children).WithOne(x => x.Order).HasForeignKey(x => x.OrderId).OnSoftDelete();
+            });
+            modelBuilder.Entity<SoftChild>().HasMany(x => x.Details).WithOne().HasForeignKey(x => x.ChildId).OnSoftDelete();
         }
     }
 
     /// <summary>
     /// 测试用实体配置查找器，将实体映射到测试 DbContext
     /// </summary>
-    private sealed class TestEntityConfigurationTypeFinder : IEntityConfigurationTypeFinder
+    private sealed class TestEntityConfigurationTypeFinder(Type contextType) : IEntityConfigurationTypeFinder
     {
-        private static readonly Type ContextType = typeof(DeleteTestContext);
-
         public IEnumerable<IEntityTypeConfiguration> GetEntityTypeConfigurations(Type dbContextType) => [];
 
-        public Type GetDbContextTypeForEntity(Type entityType) =>
-            ContextType;
+        public Type GetDbContextTypeForEntity(Type entityType) => contextType;
 
-        public IEnumerable<Type> GetAllDbContextTypes() => [ContextType];
+        public IEnumerable<Type> GetAllDbContextTypes() => [contextType];
 
         public bool HasDbContextForEntity<T>() => true;
     }
@@ -151,15 +177,26 @@ public class RepositoryDeletePointQueryTests
     /// </summary>
     private sealed class TestHost : IDisposable
     {
-        public TestHost(ServiceProvider provider, SqliteConnection connection)
+        public TestHost(ServiceProvider provider, SqliteConnection connection, Type initializerService)
         {
             Provider = provider;
             _connection = connection;
+            _initializerService = initializerService;
         }
 
         public ServiceProvider Provider { get; }
 
         private readonly SqliteConnection _connection;
+        private readonly Type _initializerService;
+
+        // 仅执行当前宿主的初始化器，避免 UseMicroserviceFramework 覆写并行测试的全局 Defaults。
+        public void Start()
+        {
+            foreach (var initializer in Provider.GetServices(_initializerService).OfType<InitializerBase>())
+            {
+                initializer.Start();
+            }
+        }
 
         public void Dispose()
         {
@@ -172,31 +209,130 @@ public class RepositoryDeletePointQueryTests
     /// 构建测试服务容器：注册 DbContext（SQLite 内存库）、设置、实体查找器、
     /// 作用域提供程序、DbContextFactory 与开放泛型仓储
     /// </summary>
-    private static TestHost CreateHost()
+    private static TestHost CreateHost(Action<IServiceCollection> configure = null)
     {
-        var connection = new SqliteConnection("DataSource=:memory:");
+        // EnsureCreated 会生成外键；关闭 SQLite 外键检查，模拟框架迁移不创建物理外键的约定。
+        var connection = new SqliteConnection("DataSource=:memory:;Foreign Keys=False");
         connection.Open();
 
         var services = new ServiceCollection();
         services.AddSingleton(new DbContextSettings { UseUnderScoreCase = true, DatabaseType = "Sqlite" });
-        services.AddSingleton<IEntityConfigurationTypeFinder>(new TestEntityConfigurationTypeFinder());
+        services.AddSingleton<IEntityConfigurationTypeFinder>(new TestEntityConfigurationTypeFinder(typeof(DeleteTestContext)));
         services.AddDbContext<DeleteTestContext>(options => options.UseSqlite(connection));
-        services.TryAddScoped<DbContextFactory>();
-        services.TryAddScoped(typeof(IRepository<,>), typeof(EfRepository<,>));
+        services.AddEntityFrameworkExtension();
+        configure?.Invoke(services);
 
-        var rootProvider = services.BuildServiceProvider();
-        services.AddSingleton<IScopeServiceProvider>(new TestScopeServiceProvider(rootProvider));
+        services.AddSingleton<IScopeServiceProvider>(provider => new TestScopeServiceProvider(provider));
         var provider = services.BuildServiceProvider();
         provider.GetRequiredService<DeleteTestContext>().Database.EnsureCreated();
 
-        return new TestHost(provider, connection);
+        var initializer = services.Single(x => typeof(InitializerBase).IsAssignableFrom(x.ImplementationType));
+        return new TestHost(provider, connection, initializer.ServiceType);
+    }
+
+    [Fact]
+    public void Find_StopsAtExcludedNavigationOtherRootAndCycle()
+    {
+        using var host = CreateHost();
+        var context = host.Provider.GetRequiredService<DeleteTestContext>();
+        context.Orders.Add(new Order("O1") { Children = [new Child(1)] });
+        context.SaveChanges();
+        context.ChangeTracker.Clear();
+
+        var repository = new EfRepository<Order, string>(new DbContextFactory(host.Provider));
+        var order = repository.Find("O1");
+        var child = Assert.Single(order.Children);
+        Assert.False(context.Entry(child).Collection(x => x.Descendants).IsLoaded);
+        Assert.False(context.Entry(order).Collection(x => x.History).IsLoaded);
+        Assert.False(context.Entry(order).Collection(x => x.RelatedOrders).IsLoaded);
+    }
+
+    [Fact]
+    public async Task Delete_RejectsDetachedAndPartiallyLoadedAggregatesBeforeChangingState()
+    {
+        using var host = CreateHost();
+        var context = host.Provider.GetRequiredService<DeleteTestContext>();
+        var repository = new EfRepository<SoftOrder, string>(new DbContextFactory(host.Provider));
+        var order = new SoftOrder("S1") { Children = [new SoftChild(1) { Details = [new Detail(10)] }] };
+        context.Add(order);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        Assert.Throws<InvalidOperationException>(() => repository.Delete(order));
+        Assert.Empty(context.ChangeTracker.Entries());
+        var partial = await context.SoftOrders.Include(x => x.Children).SingleAsync();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => repository.DeleteAsync(partial));
+        Assert.Contains("Children.Details", error.Message);
+        Assert.False(context.ChangeTracker.HasChanges());
+
+        var complete = await repository.FindAsync("S1");
+        Assert.Same(complete, Assert.Single(complete.Children).Order);
+        Assert.Single(complete.Children[0].Details);
+        repository.Delete(complete);
+        Assert.Equal(EntityState.Deleted, context.Entry(complete).State);
+    }
+
+    private sealed class WarningLogger : ILogger, ILoggerProvider
+    {
+        public List<string> Messages { get; } = [];
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable BeginScope<TState>(TState state) => null;
+        public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Warning;
+        public void Dispose() { }
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception,
+            Func<TState, Exception, string> formatter) => Messages.Add(formatter(state, exception));
+    }
+
+    [Fact]
+    public void Startup_WarnsAboutBoundariesAndDepthWithoutTruncatingLoad()
+    {
+        var logger = new WarningLogger();
+        using var host = CreateHost(services =>
+        {
+            services.AddLogging(builder => builder.AddProvider(logger));
+            services.Configure<AggregateLoadOptions>(options => options.MaxDepth = 1);
+        });
+        host.Start();
+        host.Start();
+        Assert.Contains(logger.Messages, message => message.Contains("Children.Descendants"));
+        Assert.Contains(logger.Messages, message => message.Contains("RelatedOrders"));
+        Assert.Single(logger.Messages, message => message.Contains("深度 2/1") && message.Contains("Children.Details"));
+
+        var context = host.Provider.GetRequiredService<DeleteTestContext>();
+        context.Add(new SoftOrder("S1") { Children = [new SoftChild(1) { Details = [new Detail(10)] }] });
+        context.SaveChanges();
+        context.ChangeTracker.Clear();
+        var repository = new EfRepository<SoftOrder, string>(new DbContextFactory(host.Provider));
+        Assert.Single(Assert.Single(repository.Find("S1").Children).Details);
+    }
+
+    public class InvalidContext(DbContextOptions<InvalidContext> options) : DbContextBase(options)
+    {
+        protected override void ApplyConfiguration(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Ignore(x => x.History).Ignore(x => x.RelatedOrders);
+            modelBuilder.Entity<Order>().HasMany(x => x.Children).WithOne().HasForeignKey(x => x.OrderId).OnSoftDelete();
+        }
+    }
+
+    [Fact]
+    public void Startup_RejectsOnSoftDeleteWithoutDeletionInterface()
+    {
+        using var host = CreateHost(services =>
+        {
+            services.AddSingleton<IEntityConfigurationTypeFinder>(new TestEntityConfigurationTypeFinder(typeof(InvalidContext)));
+            services.AddDbContext<InvalidContext>(options => options.UseSqlite("DataSource=:memory:"));
+        });
+        var error = Assert.Throws<InvalidOperationException>(host.Start);
+        Assert.Contains("OnSoftDelete", error.Message);
+        Assert.Contains("IDeletion", error.Message);
     }
 
     /// <summary>
-    /// 异步按主键删除：最小点查，ChangeTracker 仅含父实体（导航集合不被加载），物理删除落库
+    /// 异步按主键删除：空跟踪器下也能级联物理删除。
     /// </summary>
     [Fact]
-    public async Task DeleteAsync_ById_DoesNotLoadNavigations()
+    public async Task DeleteAsync_ById_LoadsAndDeletesChildren()
     {
         using var host = CreateHost();
         using var seedContext = host.Provider.GetRequiredService<DeleteTestContext>();
@@ -215,22 +351,19 @@ public class RepositoryDeletePointQueryTests
         // Act：按主键删除
         await repository.DeleteAsync("O1");
 
-        // Assert：删除后 ChangeTracker 只含父实体 1 个条目（子集合未被点查加载）
-        Assert.Single(context.ChangeTracker.Entries());
-        Assert.Contains(context.ChangeTracker.Entries(), x => x.Entity is Order);
+        Assert.Equal(2, context.ChangeTracker.Entries<Child>().Count());
 
         await context.SaveChangesAsync();
 
-        // 物理删除落库；子行由数据库外键级联（required 关系默认 Cascade）删除
         Assert.False(await context.Orders.IgnoreQueryFilters().AnyAsync(x => x.Id == "O1"));
-        Assert.Equal(0, await context.Children.CountAsync());
+        Assert.False(await context.Children.AnyAsync());
     }
 
     /// <summary>
-    /// 同步按主键删除：与异步版一致，最小点查不加载导航
+    /// 同步按主键删除：与异步版一致。
     /// </summary>
     [Fact]
-    public void Delete_ById_DoesNotLoadNavigations()
+    public void Delete_ById_LoadsAndDeletesChildren()
     {
         using var host = CreateHost();
         using var seedContext = host.Provider.GetRequiredService<DeleteTestContext>();
@@ -248,13 +381,79 @@ public class RepositoryDeletePointQueryTests
         // Act
         repository.Delete("O1");
 
-        // Assert：ChangeTracker 仅父实体（旧实现经 Store 会加载全部一级导航）
-        Assert.Single(context.ChangeTracker.Entries());
-        Assert.Contains(context.ChangeTracker.Entries(), x => x.Entity is Order);
+        Assert.Equal(2, context.ChangeTracker.Entries<Child>().Count());
 
         context.SaveChanges();
         Assert.False(context.Orders.IgnoreQueryFilters().Any(x => x.Id == "O1"));
-        Assert.Equal(0, context.Children.Count());
+        Assert.False(context.Children.Any());
+        repository.Delete("O1");
+    }
+
+    /// <summary>
+    /// 同一上下文中预先加载聚合后，按主键删除会级联物理删除已跟踪的子项。
+    /// </summary>
+    [Fact]
+    public void Delete_ById_WithLoadedChildren_ClientCascadesPhysicalDelete()
+    {
+        using var host = CreateHost();
+        var context = host.Provider.GetRequiredService<DeleteTestContext>();
+        var repository = host.Provider.GetRequiredService<IRepository<Order, string>>();
+        context.Orders.Add(new Order("O1")
+        {
+            Name = "order",
+            Children = [new Child(1) { Name = "c1" }, new Child(2) { Name = "c2" }]
+        });
+        context.SaveChanges();
+        context.ChangeTracker.Clear();
+        Assert.Equal(2, repository.Find("O1").Children.Count);
+
+        repository.Delete("O1");
+        context.SaveChanges();
+
+        Assert.False(context.Orders.Any());
+        Assert.False(context.Children.Any());
+    }
+
+    /// <summary>
+    /// OnSoftDelete 逐层软删除所有可见子项，保存后仍保留各级外键。
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task DeleteAsync_ById_SoftDeletesEntireAggregate(int trackedCount)
+    {
+        using var host = CreateHost();
+        var context = host.Provider.GetRequiredService<DeleteTestContext>();
+        var repository = host.Provider.GetRequiredService<IRepository<SoftOrder, string>>();
+        context.SoftOrders.Add(new SoftOrder("S1")
+        {
+            Name = "soft",
+            Children = [new SoftChild(1) { Details = [new Detail(10)] }, new SoftChild(2)]
+        });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+        var children = context.Set<SoftChild>();
+        await children.Where(x => x.Id <= trackedCount).LoadAsync();
+
+        await repository.DeleteAsync("S1");
+        Assert.Equal(2, context.ChangeTracker.Entries<SoftChild>().Count());
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        Assert.False(await context.SoftOrders.AnyAsync());
+        Assert.True((await context.SoftOrders.IgnoreQueryFilters().SingleAsync()).IsDeleted);
+        Assert.False(await children.AnyAsync());
+        var detail = await context.Set<Detail>().IgnoreQueryFilters().SingleAsync();
+        Assert.True(detail.IsDeleted);
+        Assert.Equal(1, detail.ChildId);
+        var rows = await children.IgnoreQueryFilters().ToListAsync();
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, child =>
+        {
+            Assert.Equal("S1", child.OrderId);
+            Assert.True(child.IsDeleted);
+        });
     }
 
     /// <summary>

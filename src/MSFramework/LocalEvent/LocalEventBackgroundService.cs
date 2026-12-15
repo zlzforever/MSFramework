@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MicroserviceFramework.Application;
@@ -11,7 +9,6 @@ using MicroserviceFramework.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using MongoDB.Bson;
 
 namespace MicroserviceFramework.LocalEvent;
@@ -29,12 +26,10 @@ namespace MicroserviceFramework.LocalEvent;
 /// <param name="serviceProvider">服务提供程序</param>
 /// <param name="logger">日志记录器</param>
 /// <param name="descriptorStore">事件处理器描述符存储</param>
-/// <param name="options">本地事件配置</param>
 public class LocalEventBackgroundService(
     IServiceProvider serviceProvider,
     ILogger<LocalEventBackgroundService> logger,
-    EventDescriptorStore descriptorStore,
-    IOptions<LocalEventOptions> options)
+    EventDescriptorStore descriptorStore)
     : BackgroundService
 {
     private readonly LocalEventChannel _eventChannel =
@@ -90,10 +85,21 @@ public class LocalEventBackgroundService(
                                 continue;
                             }
 
-                            AuditOperation auditOperation = null;
-                            if (options.Value.EnableAuditing)
+                            // 审计开关统一为"审计配置（AuditingOptions）是否注册"，与 HTTP 审计同一开关，
+                            // 避免多处开关互相遗漏：未注册审计配置 → 审计未启用，跳过审计流程，
+                            // 处理器照常执行；已注册但未绑定业务上下文（ContextType null）属配置错误，
+                            // fail-fast 拒绝执行处理器，避免审计静默失效
+                            var auditingOptions = services.GetService<AuditingOptions>();
+                            if (auditingOptions != null)
                             {
-                                auditOperation = CreateAuditedOperation(session, handlerName);
+                                if (auditingOptions.ContextType == null)
+                                {
+                                    throw new InvalidOperationException(
+                                        "审计配置必须提供承载业务与审计的业务上下文类型（ContextType），以同事务提交审计。");
+                                }
+
+                                AuditOperationContext.ContextType = auditingOptions.ContextType;
+                                var auditOperation = CreateAuditedOperation(session, handlerName);
                                 // 审计操作承载到当前后台执行流（AsyncLocal），使 DbContextBase 默认保存流程
                                 // 能在同一执行流读取到本事件处理器的审计操作并收集变更实体；
                                 // 每个事件处理器是独立审计单元，处理完成后（含异常路径）必须在 finally 清理
@@ -118,22 +124,6 @@ public class LocalEventBackgroundService(
                                     traceId, handlerName);
                             }
 
-                            if (auditOperation != null)
-                            {
-                                IReadOnlyCollection<IAuditingStore> auditingStores = [];
-                                try
-                                {
-                                    // 在业务处理完成后才解析审计存储，存储构造或落库失败不会丢弃业务事件。
-                                    auditingStores = services.GetServices<IAuditingStore>().ToArray();
-                                }
-                                catch (Exception e)
-                                {
-                                    logger.LogError(e, "{TraceId}, 解析审计存储失败", traceId);
-                                }
-
-                                await SaveAuditOperation(auditOperation, auditingStores, traceId, handlerName);
-                            }
-
                             logger.LogDebug(
                                 "{TraceId}, 事件处理器 {HandlerType} 执行结束", traceId, handlerName);
                         }
@@ -154,6 +144,7 @@ public class LocalEventBackgroundService(
                             // 包括 handler 未解析、处理器异常和正常完成在内，统一清理执行流中的审计操作，
                             // 防止 AsyncLocal 值污染后续事件处理器或其他请求
                             AuditOperationContext.Value = null;
+                            AuditOperationContext.ContextType = null;
                         }
                     }
                 }
@@ -208,27 +199,6 @@ public class LocalEventBackgroundService(
         var auditedOperation = AuditOperation.CreateForLocalEvent(handlerType, session?.TraceIdentifier);
         auditedOperation.SetCreation(session?.UserId, session?.UserDisplayName, DateTimeOffset.Now);
         return auditedOperation;
-    }
-
-    /// <summary>
-    /// 结束并保存后台事件审计。单个存储失败只记录日志，不影响已完成的业务事件。
-    /// </summary>
-    private async Task SaveAuditOperation(AuditOperation auditOperation,
-        IReadOnlyCollection<IAuditingStore> auditingStores, string traceId, string handlerName)
-    {
-        auditOperation.End();
-        foreach (var auditingStore in auditingStores)
-        {
-            try
-            {
-                await auditingStore.AddAsync(auditOperation);
-            }
-            catch (Exception e)
-            {
-                logger.LogError(e, "{TraceId}, 事件处理器 {HandlerType} 保存审计信息失败",
-                    traceId, handlerName);
-            }
-        }
     }
 
     private sealed class LocalScopeServiceProvider(IServiceProvider provider) : IScopeServiceProvider

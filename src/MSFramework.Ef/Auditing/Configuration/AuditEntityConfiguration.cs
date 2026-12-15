@@ -1,4 +1,5 @@
 using MicroserviceFramework.Auditing.Model;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace MicroserviceFramework.Ef.Auditing.Configuration;
@@ -7,7 +8,8 @@ internal static class AuditEntityConfiguration
 {
     public static void Configure(EntityTypeBuilder<AuditEntity> builder)
     {
-        builder.HasMany(x => x.Properties).WithOne(x => x.Entity);
+        builder.HasMany(x => x.Properties).WithOne(x => x.Entity)
+            .IsRequired().OnDelete(DeleteBehavior.ClientCascade);
 
         builder.Property(x => x.Id).ValueGeneratedNever().HasMaxLength(36);
 

@@ -11,7 +11,6 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using MongoDB.Bson;
 using Ordering.Application.Dto;
-using Ordering.Domain.AggregateRoots;
 using Ordering.Domain.AggregateRoots.Order;
 
 namespace Ordering.API.Controllers;
@@ -60,7 +59,7 @@ public class ValueController(IObjectAssembler objectAssembler) : ApiControllerBa
         };
 
         var order = Order.Create(
-            new UserInfo("1") { Name = "lewis" },
+            BuyerSnapshot.Create("1", "lewis"),
             address,
             "Description");
         order.AddItem("100049450275",

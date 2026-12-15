@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using MicroserviceFramework.Common;
 using MicroserviceFramework.DistributedLocking;
 using Microsoft.EntityFrameworkCore;
@@ -15,11 +16,18 @@ namespace MicroserviceFramework.Ef.Initializer;
 /// 事务模型约定（与 <c>EfUnitOfWork</c> 一致）：一个应用只有一个主上下文——
 /// <see cref="DbContextSettings.IsPrimary"/> 为 true 的第一个上下文，均未显式配置时回退为
 /// 实体配置发现顺序的第一个；其余上下文只读，不参与迁移；
-/// 多实例部署下迁移互斥由 <c>IDistributedLock</c>（如 MSFramework.Dapr）保证
+/// 多实例部署下迁移互斥由 <c>IDistributedLock</c>（如 MSFramework.Ef.PostgreSql 的 UsePostgreSqlLock
+/// 注册的数据库租约锁）保证
 /// </summary>
 public class EntityFrameworkInitializerBase
     : InitializerBase
 {
+    /// <summary>
+    /// 迁移租约时长（30 秒）：句柄按租期 1/3 自动续约，覆盖任意迁移耗时；
+    /// 崩溃后 ≤30 秒易主，避免旧会话锁方案"每把锁一条独立连接"的数据库连接开销
+    /// </summary>
+    private static readonly TimeSpan MigrationLeaseDuration = TimeSpan.FromSeconds(30);
+
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<EntityFrameworkInitializerBase> _logger;
 
@@ -113,7 +121,7 @@ public class EntityFrameworkInitializerBase
                     continue;
                 }
 
-                // 多实例部署下互斥执行迁移：注册了 IDistributedLock（如 MSFramework.Dapr 的 UseDaprLock）
+                // 多实例部署下互斥执行迁移：注册了 IDistributedLock（如 MSFramework.Ef.PostgreSql 的 UsePostgreSqlLock）
                 // 则持锁执行，持锁后重新检查挂起迁移（可能已被其它实例完成）；
                 // 未注册（单体部署）时直接执行、不加锁
                 var distributedLock = scope.ServiceProvider.GetService<IDistributedLock>();
@@ -127,18 +135,22 @@ public class EntityFrameworkInitializerBase
 
                 var applicationInfo = scope.ServiceProvider.GetRequiredService<ApplicationInfo>();
                 // 同一迁移目标的所有实例必须使用一致的应用名，才能共享迁移锁。
-                using (distributedLock.Acquire($"{applicationInfo.Name}:ef-migrate:{dbContextType.FullName}", CancellationToken.None))
+                // 租约 30 秒、句柄按租期 1/3 自动续约：进程存活期间迁移可任意耗时；
+                // 进程崩溃后租约 ≤30 秒自动易主，不会遗留死锁。
+                // 注意：锁注册表（msf_distributed_lock 表）位于迁移目标库中，由锁实现以幂等 DDL
+                // 自动建表，不经 EF 迁移，规避"首次部署时迁移互斥所需的锁表尚不存在"的自举问题
+                using (var lease = distributedLock.Acquire($"{applicationInfo.Name}:ef-migrate:{dbContextType.FullName}",
+                           MigrationLeaseDuration, CancellationToken.None))
                 {
-                    // 持锁后重新检查：迁移可能已被其它实例执行完毕
-                    migrations = dbContext.Database.GetPendingMigrations().ToList();
+                    migrations = RunGuardedMigration(lease,
+                        () => dbContext.Database.GetPendingMigrations().ToList(),
+                        token => dbContext.Database.MigrateAsync(token));
                     if (migrations.Count == 0)
                     {
-                        _logger.LogInformation("数据库上下文 {DbContextTypeName} 的迁移已由其它实例完成",
-                            dbContextType.FullName);
+                        _logger.LogInformation("数据库上下文 {DbContextTypeName} 的迁移已由其它实例完成", dbContextType.FullName);
                     }
                     else
                     {
-                        dbContext.Database.Migrate();
                         _logger.LogInformation("执行了 {MigrationsCount} 个数据库迁移： {Migrations}",
                             migrations.Count, string.Join(", ", migrations));
                     }
@@ -151,6 +163,54 @@ public class EntityFrameworkInitializerBase
         }
 
         _logger.LogInformation("EF 初始化完成");
+    }
+
+    // 失锁取消仅尽力而为：数据库驱动可能忽略取消，已提交的 DDL 也不能撤回。
+    internal static List<string> RunGuardedMigration(IDistributedLease lease,
+        Func<List<string>> getPending, Func<CancellationToken, Task> migrate)
+    {
+        using var leaseLost = new CancellationTokenSource();
+        void OnLeaseLost()
+        {
+            try
+            {
+                _ = leaseLost.CancelAsync();
+            }
+            catch (ObjectDisposedException)
+            {
+                // 与事件解绑并发的通知可以安全忽略。
+            }
+        }
+
+        lease.LeaseLost += OnLeaseLost;
+        try
+        {
+            if (leaseLost.IsCancellationRequested || lease.IsLeaseLost)
+            {
+                throw new InvalidOperationException($"数据库迁移锁 {lease.Name} 已丢失，停止迁移。");
+            }
+
+            var migrations = getPending();
+            if (leaseLost.IsCancellationRequested || lease.IsLeaseLost)
+            {
+                throw new InvalidOperationException($"数据库迁移锁 {lease.Name} 已丢失，停止迁移。");
+            }
+
+            if (migrations.Count != 0)
+            {
+                migrate(leaseLost.Token).GetAwaiter().GetResult();
+                if (leaseLost.IsCancellationRequested || lease.IsLeaseLost)
+                {
+                    throw new InvalidOperationException($"数据库迁移锁 {lease.Name} 已丢失，迁移结果不再受互斥保护。");
+                }
+            }
+
+            return migrations;
+        }
+        finally
+        {
+            lease.LeaseLost -= OnLeaseLost;
+        }
     }
 
     /// <summary>

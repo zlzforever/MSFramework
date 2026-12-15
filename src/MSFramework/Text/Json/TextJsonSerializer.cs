@@ -10,7 +10,7 @@ namespace MicroserviceFramework.Text.Json;
 /// 基于 <see cref="System.Text.Json"/> 的 JSON 序列化实现
 /// </summary>
 /// <param name="options">JSON 序列化选项</param>
-public class TextJsonSerializer(JsonSerializerOptions options) : IJsonSerializer
+public class TextJsonSerializer(JsonSerializerOptions options) : IUtf8JsonSerializer
 {
     /// <summary>
     /// 创建默认的 JSON 序列化选项，预配置内建转换器
@@ -29,10 +29,10 @@ public class TextJsonSerializer(JsonSerializerOptions options) : IJsonSerializer
     }
 
     /// <summary>
-    /// 创建默认的 <see cref="IJsonSerializer"/> 实例
+    /// 创建默认的 <see cref="IUtf8JsonSerializer"/> 实例
     /// </summary>
     /// <returns>JSON 序列化器实例</returns>
-    public static IJsonSerializer Create()
+    public static IUtf8JsonSerializer Create()
     {
         var options = CreateDefaultOptions();
 
@@ -48,7 +48,7 @@ public class TextJsonSerializer(JsonSerializerOptions options) : IJsonSerializer
     /// </summary>
     /// <param name="obj">待序列化的对象</param>
     /// <returns>JSON 字符串</returns>
-    public string Serialize(object obj)
+    public string Serialize<T>(T obj)
     {
         return JsonSerializer.Serialize(obj, options);
     }
@@ -58,9 +58,15 @@ public class TextJsonSerializer(JsonSerializerOptions options) : IJsonSerializer
     /// </summary>
     /// <param name="obj">待序列化的对象</param>
     /// <returns>UTF-8 字节数组</returns>
-    public byte[] SerializeToUtf8Bytes(object obj)
+    public byte[] SerializeToUtf8Bytes<T>(T obj)
     {
         return JsonSerializer.SerializeToUtf8Bytes(obj, options);
+    }
+
+    /// <inheritdoc />
+    public object DeserializeUtf8Bytes(ArraySegment<byte> json, Type type)
+    {
+        return JsonSerializer.Deserialize(json.AsSpan(), type, options);
     }
 
     /// <summary>

@@ -7,12 +7,16 @@
   <Import Project="../../package.props"/>
   <Import Project="../../version.props"/>
   <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>MSFramework.Tests</_Parameter1>
+    </AssemblyAttribute>
     <ProjectReference Include="..\MSFramework\MSFramework.csproj"/>
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="CompareNETObjects" Version="4.84.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.10" />
+    <PackageReference Include="System.IO.Hashing" Version="10.0.8" />
     <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" Version="5.6.0" PrivateAssets="all" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.6.0" PrivateAssets="all" />
   </ItemGroup>

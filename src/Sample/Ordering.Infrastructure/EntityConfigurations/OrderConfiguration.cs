@@ -22,8 +22,14 @@ public class OrderConfiguration : EntityTypeConfigurationBase<Order, OrderingCon
         // 测试 Object  会自动设置长度
         builder.Property(x => x.TestId);
         builder.Property(x => x.Description).HasMaxLength(2000).IsRequired(false);
-        builder.HasOne(x => x.Buyer)
-            .WithMany();
+
+        // 购买人是下单时的历史快照，属于订单聚合；不配置到 UserInfo 的导航。
+        builder.OwnsOne(o => o.Buyer, buyer =>
+        {
+            // 历史数据可能没有快照，因此列保持可空；新订单由 BuyerSnapshot.Create 保证 Id 非空。
+            buyer.Property(x => x.Id).HasMaxLength(36);
+            buyer.Property(x => x.Name).HasMaxLength(255);
+        });
         // 测试枚举是否正常
         builder.Property(x => x.Status).HasMaxLength(20).IsRequired();
         builder.Property(x => x.List).UseJson(typeof(HashSet<string>), JsonDataType.JSON);

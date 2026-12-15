@@ -21,7 +21,6 @@ public class OrderingQuery(IDbContextFactory dbContextFactory) : IOrderingQuery
         var dbContext = dbContextFactory.GetDbContext<Order>().Set<Order>();
         var order = await dbContext
             .Include(x => x.Items)
-            .Include(x => x.Buyer)
             .AsNoTracking()
             .FirstOrDefaultAsync(x => x.Id == orderId);
 

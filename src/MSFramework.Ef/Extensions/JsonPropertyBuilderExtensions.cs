@@ -1,5 +1,9 @@
 using System;
+using System.Buffers;
+using System.IO;
+using System.IO.Hashing;
 using MicroserviceFramework.Common;
+using MicroserviceFramework.Serialization;
 using MicroserviceFramework.Utils;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
@@ -18,7 +22,7 @@ public static class JsonPropertyBuilderExtensions
     extension<TProperty>(PropertyBuilder<TProperty> builder) where TProperty : class
     {
         /// <summary>
-        /// 将属性配置为 JSON 列存储，按属性声明类型序列化/反序列化。
+        /// 将属性配置为 JSON 列存储，按运行时类型序列化，按属性声明类型反序列化。
         /// </summary>
         /// <remarks>
         /// 设计决策（勿在后续 review 中重复提出）：默认值 <see cref="JsonDataType.JSONB"/>
@@ -44,9 +48,7 @@ public static class JsonPropertyBuilderExtensions
         /// <exception cref="ArgumentException">fieldType 不可赋值给属性类型
         /// （反序列化后的实例无法强转回 TProperty）时抛出</exception>
         /// <remarks>
-        /// 变更追踪成本提示（TODO 待调整，见 CreateValueComparer）：ValueComparer 的相等比较与
-        /// 快照均基于全量 JSON 序列化——大 JSON 属性 + 长会话实体会放大 DetectChanges 成本，
-        /// 建议对结构明确的类型改用结构化相等（原生 Equals/GetHashCode）。
+        /// 变更追踪按序列化结果比较，字典的输出顺序也参与比较；快照统一通过 JSON 深拷贝创建。
         /// </remarks>
         public PropertyBuilder<TProperty> UseJson(Type fieldType,
             JsonDataType databaseType = JsonDataType.JSONB)
@@ -65,12 +67,13 @@ public static class JsonPropertyBuilderExtensions
                 .UsePropertyAccessMode(PropertyAccessMode.PreferField)
                 .HasColumnType(databaseType == JsonDataType.JSON ? "JSON" : "JSONB")
                 .HasConversion(
-                    x => Defaults.JsonSerializer.Serialize(x),
+                    // 与流式比较和快照一致，避免按接口或基类序列化时遗漏实现类的属性。
+                    x => Defaults.JsonSerializer.Serialize<object>(x),
                     x => Deserialize<TProperty>(x, fieldType));
 
             // 设置模型属性元数据上的 ValueComparer（builder.Metadata 与 HasConversion 返回的构建器指向同一份属性元数据）。
             // 注意与 SetProviderValueComparer 的区别：模型 ValueComparer 服务于变更追踪
-            // （快照深拷贝、新旧值等值比较），决定"属性是否变化、是否生成 UPDATE"；
+            // （快照、新旧值等值比较），决定"属性是否变化、是否生成 UPDATE"；
             // Provider ValueComparer 服务于数据库提供程序层的值比较（如查询等值判断）。
             // 若只设置 ProviderComparer，可变对象（集合/字典）的新旧值对比可能永远"相等"、变更丢失。
             builder.Metadata.SetValueComparer(CreateValueComparer<TProperty>(fieldType));
@@ -84,18 +87,7 @@ public static class JsonPropertyBuilderExtensions
         return result == null ? default : (TProperty)result;
     }
 
-    // TODO(性能): comparer 全量序列化成本待调整——equals 每次比较序列化 2 次、hash 1 次、
-    // 快照 1 次序列化 + 1 次反序列化，且按 JSON 文本比较对字典顺序/格式敏感；
-    // 可选方案：结构化相等（原生 Equals/GetHashCode）或规范化比较（JsonNode.DeepEquals）。
-    // 见 UseJson 的 remarks。
-    /// <summary>
-    /// equalsExpression：数据库存的是 JSON，最终都是要新、旧数据对比（即会有两份 JSON），无法优化的。除非永远认为是新数据。
-    /// hashCodeExpression：在相同序列化条件下，如果数据没有变，hashCode 相同，不需要走 equalsExpression
-    /// snapshotExpression：数据库存的是 JSON，因此和序列化设置强相关（私有字段、忽略属性、大小写、缩进、空格等），通过序列化和反序列化来实现深拷贝，保证一致性。
-    /// </summary>
-    /// <param name="fieldType"></param>
-    /// <typeparam name="TProperty"></typeparam>
-    /// <returns></returns>
+    // EF 直接比较当前值与快照；哈希相同不能证明相等，也不能按对象引用缓存可变集合的 JSON。
     private static ValueComparer<TProperty> CreateValueComparer<TProperty>(
         Type fieldType)
         where TProperty : class
@@ -108,19 +100,180 @@ public static class JsonPropertyBuilderExtensions
         );
     }
 
-    private static bool ContentEquals<TProperty>(TProperty left, TProperty right)
+    private static bool ContentEquals<TProperty>(TProperty left, TProperty right) where TProperty : class
     {
-        return Defaults.JsonSerializer.Serialize(left) == Defaults.JsonSerializer.Serialize(right);
+        if (ReferenceEquals(left, right))
+        {
+            return true;
+        }
+
+        if (left is null || right is null)
+        {
+            return false;
+        }
+
+        var serializer = Defaults.JsonSerializer;
+        if (serializer is not IUtf8JsonSerializer)
+        {
+            return serializer.Serialize<object>(left) == serializer.Serialize<object>(right);
+        }
+
+        using var stream = new PooledJsonStream();
+        serializer.Serialize<object>(stream, left);
+        stream.BeginComparison();
+        try
+        {
+            serializer.Serialize<object>(stream, right);
+            return stream.IsMatch;
+        }
+        catch (JsonMismatchException)
+        {
+            return false;
+        }
     }
 
-    private static int ComputeHashCode<TProperty>(TProperty instance)
+    private static int ComputeHashCode<TProperty>(TProperty instance) where TProperty : class
     {
-        return instance == null ? 0 : Defaults.JsonSerializer.Serialize(instance).GetHashCode();
+        if (instance is null)
+        {
+            return 0;
+        }
+
+        var serializer = Defaults.JsonSerializer;
+        if (serializer is not IUtf8JsonSerializer)
+        {
+            return serializer.Serialize<object>(instance).GetHashCode();
+        }
+
+        using var stream = new JsonHashStream();
+        serializer.Serialize<object>(stream, instance);
+        return stream.GetHashCodeValue();
     }
 
-    private static TProperty CreateSnapshot<TProperty>(TProperty instance, Type fieldType)
+    private static TProperty CreateSnapshot<TProperty>(TProperty instance, Type fieldType) where TProperty : class
     {
-        var result = Defaults.JsonSerializer.Deserialize(Defaults.JsonSerializer.Serialize(instance), fieldType);
-        return result == null ? default : (TProperty)result;
+        if (instance is null)
+        {
+            return null;
+        }
+
+        var serializer = Defaults.JsonSerializer;
+        if (serializer is not IUtf8JsonSerializer utf8Serializer)
+        {
+            return (TProperty)serializer.Deserialize(serializer.Serialize<object>(instance), fieldType);
+        }
+
+        // 直接从池化缓冲区读取独立快照，避免先构造 UTF-16 字符串再转回 UTF-8。
+        using var stream = new PooledJsonStream();
+        serializer.Serialize<object>(stream, instance);
+        return (TProperty)utf8Serializer.DeserializeUtf8Bytes(stream.WrittenBytes, fieldType);
+    }
+
+    private sealed class JsonHashStream : JsonWriteStream
+    {
+        private readonly XxHash32 _hash = new();
+
+        public override void Write(ReadOnlySpan<byte> buffer) => _hash.Append(buffer);
+
+        public int GetHashCodeValue() => unchecked((int)_hash.GetCurrentHashAsUInt32());
+    }
+
+    private sealed class JsonMismatchException : Exception;
+
+    // 保留首次写入的 UTF-8 数据，供快照反序列化或第二次写入时按块比较。
+    private sealed class PooledJsonStream : JsonWriteStream
+    {
+        private byte[] _buffer;
+        private int _length;
+        private int _offset = -1;
+        private bool _mismatch;
+
+        public ArraySegment<byte> WrittenBytes => new(_buffer, 0, _length);
+
+        public void BeginComparison() => _offset = 0;
+
+        public bool IsMatch => !_mismatch && _offset == _length;
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            if (_offset >= 0)
+            {
+                var remaining = _length - _offset;
+                if (_mismatch)
+                {
+                    throw new JsonMismatchException();
+                }
+
+                if (buffer.Length > remaining || !buffer.SequenceEqual(_buffer.AsSpan(_offset, buffer.Length)))
+                {
+                    // Write 没有取消返回值。预计还剩至少一个默认缓冲区时立即中断，
+                    // 否则仅记录差异，避免单块 JSON 因正常差异抛异常。
+                    _mismatch = true;
+                    if (remaining - buffer.Length >= 16 * 1024)
+                    {
+                        throw new JsonMismatchException();
+                    }
+
+                    return;
+                }
+
+                _offset += buffer.Length;
+                return;
+            }
+
+            var length = checked(_length + buffer.Length);
+            if (_buffer == null || length > _buffer.Length)
+            {
+                var next = ArrayPool<byte>.Shared.Rent(length);
+                if (_buffer != null)
+                {
+                    _buffer.AsSpan(0, _length).CopyTo(next);
+                    ReturnBuffer();
+                }
+
+                _buffer = next;
+            }
+
+            buffer.CopyTo(_buffer.AsSpan(_length));
+            _length = length;
+        }
+
+        private void ReturnBuffer()
+        {
+            _buffer.AsSpan(0, _length).Clear();
+            ArrayPool<byte>.Shared.Return(_buffer);
+            _buffer = null;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _buffer != null)
+            {
+                ReturnBuffer();
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+
+    private abstract class JsonWriteStream : Stream
+    {
+        public abstract override void Write(ReadOnlySpan<byte> buffer);
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
     }
 }

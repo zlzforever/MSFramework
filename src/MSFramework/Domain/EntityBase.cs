@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Reflection;
 
 namespace MicroserviceFramework.Domain;
 
@@ -128,7 +127,8 @@ public abstract class EntityBase<TKey> : EntityBase, IEntity<TKey> where TKey : 
     }
 
     /// <summary>
-    /// 判断两个实体是否相等（基于主键和类型比较）
+    /// 判断两个实体是否相等（基于主键和运行时类型比较）。
+    /// 仅相同运行时类型且主键非默认、主键相等时返回 true；基类与派生类不相等。
     /// </summary>
     /// <param name="obj">待比较的实体</param>
     /// <returns>如果相等返回 true</returns>
@@ -151,10 +151,9 @@ public abstract class EntityBase<TKey> : EntityBase, IEntity<TKey> where TKey : 
             return false;
         }
 
-        //Must have a IS-A relation of types or must be same type
-        var typeOfThis = GetType().GetTypeInfo();
-        var typeOfOther = other.GetType().GetTypeInfo();
-        if (!typeOfThis.IsAssignableFrom(typeOfOther) && !typeOfOther.IsAssignableFrom(typeOfThis))
+        // 实体相等性限制为同类型：基类与派生类、两个兄弟派生类即使主键相同也不相等，
+        // 避免继承层次中 A == B、A == C 但 B != C 的非传递比较。
+        if (GetType() != other.GetType())
         {
             return false;
         }

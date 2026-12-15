@@ -1,11 +1,9 @@
 using System;
-using System.Net.Http;
 using System.Threading.Tasks;
 using MicroserviceFramework;
 using MicroserviceFramework.Application;
 using MicroserviceFramework.AspNetCore.Filters;
 using MicroserviceFramework.Auditing;
-using MicroserviceFramework.Auditing.Model;
 using MicroserviceFramework.Domain;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -17,214 +15,102 @@ using Xunit;
 
 namespace MSFramework.AspNetCore.Test;
 
-/// <summary>
-/// 审计过滤器异常路径回归测试（审计契约反转）：
-/// 用模拟 scoped 生命周期探针存储（scope 释放后 AddAsync 抛异常，等价于默认
-/// EfAuditingStore 持 DbContext 被 Dispose 后的行为）观测：
-/// <list type="bullet">
-/// <item><description>异常被异常过滤器处理（全局/用户自定义/FriendlyException/403 权限异常）时一律不保存审计（契约反转，原 N5 取消）；</description></item>
-/// <item><description>异常直接传播（无异常过滤器处理）时不保存审计（N7 保持）；</description></item>
-/// <item><description>正常完成路径保存审计，保存发生在 scope 释放之前且仅保存一次；</description></item>
-/// <item><description>结果阶段（响应写出）过滤器抛异常时审计已保存不受影响（保存先于结果阶段的结构性保证）；</description></item>
-/// <item><description>内层过滤器短路（设置 Result 未调用 next）按成功保存（「成功审计」边界情况）；</description></item>
-/// <item><description>全部路径均无 scope 泄漏、无重复释放。</description></item>
-/// </list>
-/// </summary>
-public class AuditExceptionPathTests : IDisposable
+/// <summary>在工作单元提交时观测审计操作，区分动作异常与提交后的结果异常。</summary>
+public class AuditExceptionPathTests
 {
-    private readonly TestServer _server;
-    private readonly HttpClient _client;
+    private readonly FakeUnitOfWork _unitOfWork = new();
 
-    /// <summary>为当前用例构建独立测试服务器，保证探针计数与过滤器注册开关互不串扰</summary>
-    public AuditExceptionPathTests()
+    [Theory]
+    [InlineData("throw", 500)]
+    [InlineData("friendly", 200)]
+    [InlineData("unauthorized", 403)]
+    public async Task GlobalExceptionFilter_DoesNotCommit(string action, int statusCode)
     {
-        LifecycleProbeAuditingStore.Reset();
-        AuditExceptionPathSettings.RegisterGlobalExceptionFilter = true;
-        AuditExceptionPathSettings.RegisterUserExceptionFilter = false;
+        using var server = CreateServer(filters => filters.AddGlobalException());
+        using var client = server.CreateClient();
+        using var response = await client.PostAsync($"/audit-exc/{action}", null);
 
-        _server = new TestServer(new WebHostBuilder().UseStartup<AuditExceptionPathStartup>());
-        _client = _server.CreateClient();
+        Assert.Equal(statusCode, (int)response.StatusCode);
+        Assert.Empty(_unitOfWork.SavedOperations);
     }
 
-    /// <summary>释放测试服务器资源</summary>
-    public void Dispose()
-    {
-        _server.Dispose();
-        _client.Dispose();
-    }
-
-    /// <summary>
-    /// 契约反转回归：Action 抛异常且被全局异常过滤器处理（500）时，
-    /// 审计一律不保存，scope 仍被释放且仅释放一次（无泄漏）
-    /// </summary>
     [Fact]
-    public async Task HandledException_GlobalExceptionFilter_DoesNotSaveAuditAndDisposesScope()
+    public async Task UserExceptionFilter_DoesNotCommit()
     {
-        var response = await _client.PostAsync("/audit-exc/throw", new StringContent(""));
-
-        Assert.Equal(500, (int)response.StatusCode);
-
-        // 异常被处理也不保存审计（契约反转：原 N5「异常被处理仍保存」取消）
-        Assert.Equal(0, LifecycleProbeAuditingStore.AddCallCount);
-        Assert.Equal(0, LifecycleProbeAuditingStore.AddCallsBeforeDispose);
-        // scope 无泄漏、无重复释放
-        Assert.Equal(1, LifecycleProbeAuditingStore.DisposeCount);
-    }
-
-    /// <summary>
-    /// 契约反转扩展：Action 抛异常且被用户自定义异常过滤器处理（200）时，
-    /// 审计同样不保存，scope 仍被释放且仅释放一次
-    /// </summary>
-    [Fact]
-    public async Task HandledException_UserExceptionFilter_DoesNotSaveAuditAndDisposesScope()
-    {
-        AuditExceptionPathSettings.RegisterGlobalExceptionFilter = false;
-        AuditExceptionPathSettings.RegisterUserExceptionFilter = true;
-        var server = new TestServer(new WebHostBuilder().UseStartup<AuditExceptionPathStartup>());
-        var client = server.CreateClient();
-
-        try
-        {
-            var response = await client.PostAsync("/audit-exc/throw", new StringContent(""));
-
-            Assert.Equal(200, (int)response.StatusCode);
-            Assert.Equal(0, LifecycleProbeAuditingStore.AddCallCount);
-            Assert.Equal(0, LifecycleProbeAuditingStore.AddCallsBeforeDispose);
-            Assert.Equal(1, LifecycleProbeAuditingStore.DisposeCount);
-        }
-        finally
-        {
-            server.Dispose();
-            client.Dispose();
-        }
-    }
-
-    /// <summary>
-    /// 契约语义回归：FriendlyException（业务异常）被全局异常过滤器处理时返回 HTTP 200 + ApiResult，
-    /// 但审计一律不保存（用户确认：业务异常/403 等一律不保存，审计表只剩成功请求）
-    /// </summary>
-    [Fact]
-    public async Task FriendlyException_HandledByGlobalExceptionFilter_DoesNotSaveAudit()
-    {
-        var response = await _client.PostAsync("/audit-exc/friendly", new StringContent(""));
+        using var server = CreateServer(filters => filters.Add<HandlingExceptionFilter>());
+        using var client = server.CreateClient();
+        using var response = await client.PostAsync("/audit-exc/throw", null);
 
         Assert.Equal(200, (int)response.StatusCode);
-
-        Assert.Equal(0, LifecycleProbeAuditingStore.AddCallCount);
-        Assert.Equal(1, LifecycleProbeAuditingStore.DisposeCount);
+        Assert.Empty(_unitOfWork.SavedOperations);
     }
 
-    /// <summary>
-    /// N7 回归：未注册任何异常过滤器时 Action 异常直接传播（MVC 在过滤器链之外重抛，
-    /// 动作阶段被跳过），审计必须不保存，且 scope 仍被释放、仅释放一次（无泄漏）
-    /// </summary>
     [Fact]
-    public async Task UnhandledException_DoesNotSaveAuditAndDisposesScope()
+    public async Task UnhandledException_DoesNotCommit()
     {
-        AuditExceptionPathSettings.RegisterGlobalExceptionFilter = false;
-        AuditExceptionPathSettings.RegisterUserExceptionFilter = false;
-        var server = new TestServer(new WebHostBuilder().UseStartup<AuditExceptionPathStartup>());
-        var client = server.CreateClient();
+        using var server = CreateServer();
+        using var client = server.CreateClient();
 
-        try
-        {
-            // 异常直接传播：TestServer 侧应保留 Action 抛出的异常类型。
-            await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                client.PostAsync("/audit-exc/throw", new StringContent("")));
-
-            // 异常直接传播路径不保存审计（N7 契约）
-            Assert.Equal(0, LifecycleProbeAuditingStore.AddCallCount);
-            // scope 无泄漏：动作阶段 catch/finally 兜底释放，且仅释放一次
-            Assert.Equal(1, LifecycleProbeAuditingStore.DisposeCount);
-        }
-        finally
-        {
-            server.Dispose();
-            client.Dispose();
-        }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.PostAsync("/audit-exc/throw", null));
+        Assert.Empty(_unitOfWork.SavedOperations);
     }
 
-    /// <summary>
-    /// 契约逐项对齐：403（<see cref="UnauthorizedAccessException"/> 被全局异常过滤器处理）路径
-    /// 审计同样不保存（契约：500/403/FriendlyException 一律不保存），scope 仍被释放且仅释放一次
-    /// </summary>
-    [Fact]
-    public async Task UnauthorizedAccessException_HandledByGlobalExceptionFilter_DoesNotSaveAudit()
-    {
-        var response = await _client.PostAsync("/audit-exc/unauthorized", new StringContent(""));
-
-        Assert.Equal(403, (int)response.StatusCode);
-
-        // 403 异常被处理也不保存审计（与 500/FriendlyException 路径契约一致）
-        Assert.Equal(0, LifecycleProbeAuditingStore.AddCallCount);
-        Assert.Equal(0, LifecycleProbeAuditingStore.AddCallsBeforeDispose);
-        // scope 无泄漏、无重复释放
-        Assert.Equal(1, LifecycleProbeAuditingStore.DisposeCount);
-    }
-
-    /// <summary>
-    /// 结果阶段异常回归：审计保存在动作阶段（早于结果阶段）完成，结果阶段（响应写出）
-    /// 过滤器抛异常时审计仍已保存且仅保存一次（保存先于释放的结构性保证，
-    /// 结果阶段异常不影响审计落库）。MVC 不将结果阶段异常路由给异常过滤器，
-    /// 异常直接传播，客户端表现为异常或 500，不影响本用例断言。
-    /// </summary>
     [Fact]
     public async Task ResultStageException_AuditAlreadySaved()
     {
-        // 结果阶段异常直接传播：TestServer 侧应观测到结果过滤器抛出的异常。
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            _client.PostAsync("/audit-exc/result-fail", new StringContent("")));
+        using var server = CreateServer(filters => filters.AddGlobalException());
+        using var client = server.CreateClient();
 
-        // 审计保存不受结果阶段异常影响：动作阶段已保存且仅保存一次
-        Assert.Equal(1, LifecycleProbeAuditingStore.AddCallsBeforeDispose);
-        Assert.Equal(1, LifecycleProbeAuditingStore.AddCallCount);
-        // scope 无泄漏、无重复释放
-        Assert.Equal(1, LifecycleProbeAuditingStore.DisposeCount);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.PostAsync("/audit-exc/result-fail", null));
+        Assert.NotNull(Assert.Single(_unitOfWork.SavedOperations));
     }
 
-    /// <summary>正常完成路径回归：审计保存先于 scope 释放、仅保存一次、scope 仅释放一次</summary>
-    [Fact]
-    public async Task NormalPath_SavesAuditBeforeScopeDispose()
+    [Theory]
+    [InlineData("ok", true)]
+    [InlineData("short-circuit", false)]
+    public async Task SuccessCommitsButInnerShortCircuitDoesNot(string action, bool shouldCommit)
     {
-        var response = await _client.PostAsync("/audit-exc/ok", new StringContent(""));
+        using var server = CreateServer(filters => filters.AddGlobalException());
+        using var client = server.CreateClient();
+        using var response = await client.PostAsync($"/audit-exc/{action}", null);
 
         Assert.Equal(200, (int)response.StatusCode);
-        Assert.Equal(1, LifecycleProbeAuditingStore.AddCallsBeforeDispose);
-        Assert.Equal(1, LifecycleProbeAuditingStore.AddCallCount);
-        Assert.Equal(1, LifecycleProbeAuditingStore.DisposeCount);
+        if (shouldCommit)
+        {
+            Assert.NotNull(Assert.Single(_unitOfWork.SavedOperations));
+        }
+        else
+        {
+            Assert.Empty(_unitOfWork.SavedOperations);
+        }
     }
 
-    /// <summary>
-    /// 短路路径回归：内层过滤器在 OnActionExecuting 设置 Result 且不调用 next 时
-    /// （动作未执行、无异常），审计按成功保存（「成功审计」边界情况，不新增处理），
-    /// scope 仍被释放且仅释放一次
-    /// </summary>
-    [Fact]
-    public async Task ShortCircuitPath_SavesAuditAsSuccess()
+    private TestServer CreateServer(Action<FilterCollection> configureExceptionFilter = null)
     {
-        var response = await _client.PostAsync("/audit-exc/short-circuit", new StringContent(""));
-
-        Assert.Equal(200, (int)response.StatusCode);
-        Assert.Equal(1, LifecycleProbeAuditingStore.AddCallsBeforeDispose);
-        Assert.Equal(1, LifecycleProbeAuditingStore.AddCallCount);
-        Assert.Equal(1, LifecycleProbeAuditingStore.DisposeCount);
+        return new TestServer(new WebHostBuilder()
+            .ConfigureServices(services =>
+            {
+                services.AddControllers(x =>
+                {
+                    x.Filters.AddUnitOfWork().AddAudit().AddResponseWrapper();
+                    configureExceptionFilter?.Invoke(x.Filters);
+                }).AddApplicationPart(typeof(AuditExceptionController).Assembly);
+                services.AddScoped<IUnitOfWork>(_ => _unitOfWork);
+                services.AddScoped<ISession>(_ => new FakeSession());
+                services.AddSingleton(new AuditingOptions { ContextType = typeof(object) });
+            })
+            .Configure(app =>
+            {
+                app.UseRouting();
+                app.UseEndpoints(builder => builder.MapControllers());
+            }));
     }
-}
-
-/// <summary>异常路径审计测试专用 Startup 的依赖注册开关（同测试 class 内用例串行执行，互不串扰）</summary>
-internal static class AuditExceptionPathSettings
-{
-    /// <summary>是否注册全局异常过滤器；false 时走「异常直接传播」路径</summary>
-    public static bool RegisterGlobalExceptionFilter = true;
-
-    /// <summary>是否注册用户自定义异常过滤器；true 时模拟第三方异常过滤器处理异常的场景</summary>
-    public static bool RegisterUserExceptionFilter;
 }
 
 /// <summary>
 /// 结果阶段抛异常过滤器（特性形式，挂在 Action 上）：在 OnResultExecuting 抛出异常，
 /// 模拟「审计已保存后响应写出阶段失败」。MVC 不将结果阶段异常路由给异常过滤器，
-/// 异常直接传播，审计保存与 scope 释放不受影响（均已在动作阶段完成）。
+/// 异常直接传播，此时工作单元已在动作阶段提交。
 /// </summary>
 [AttributeUsage(AttributeTargets.Method)]
 public class ResultStageThrowingFilter : Attribute, IResultFilter
@@ -320,42 +206,6 @@ public class AuditExceptionController : ControllerBase
     }
 }
 
-/// <summary>异常路径审计测试专用 Startup：注册控制器、框架过滤器与生命周期探针存储</summary>
-public class AuditExceptionPathStartup
-{
-    /// <summary>注册控制器、框架过滤器与测试假服务</summary>
-    /// <param name="services">服务集合</param>
-    public void ConfigureServices(IServiceCollection services)
-    {
-        services.AddControllers(x =>
-        {
-            x.Filters.AddUnitOfWork().AddAudit().AddResponseWrapper();
-            if (AuditExceptionPathSettings.RegisterGlobalExceptionFilter)
-            {
-                x.Filters.AddGlobalException();
-            }
-
-            if (AuditExceptionPathSettings.RegisterUserExceptionFilter)
-            {
-                x.Filters.Add<HandlingExceptionFilter>();
-            }
-        });
-
-        services.AddScoped<IUnitOfWork>(_ => new FakeUnitOfWork());
-        services.AddScoped<ISession>(_ => new FakeSession());
-        services.AddScoped<IAuditingStore>(_ => new LifecycleProbeAuditingStore());
-    }
-
-    /// <summary>配置请求管道：路由到控制器</summary>
-    /// <param name="app">应用构建器</param>
-    /// <param name="env">宿主环境</param>
-    public void Configure(IApplicationBuilder app, IWebHostEnvironment env)
-    {
-        app.UseRouting();
-        app.UseEndpoints(builder => { builder.MapControllers(); });
-    }
-}
-
 /// <summary>
 /// 用户自定义异常过滤器（模拟第三方异常过滤器）：处理 <see cref="InvalidOperationException"/>
 /// 并设置统一响应，用于验证「用户自定义异常过滤器处理异常时审计不保存」的场景
@@ -371,59 +221,5 @@ public class HandlingExceptionFilter : IExceptionFilter
             context.Result = new ObjectResult("handled-by-user-filter");
             context.ExceptionHandled = true;
         }
-    }
-}
-
-/// <summary>
-/// 模拟 scoped 生命周期探针审计存储：scope 释放（Dispose）后 AddAsync 抛异常，
-/// 等价于默认 EfAuditingStore 持 DbContext 被 Dispose 后的行为。
-/// 静态计数用于断言：保存是否发生在 scope 释放之前、保存次数、释放次数。
-/// </summary>
-public sealed class LifecycleProbeAuditingStore : IAuditingStore, IDisposable
-{
-    /// <summary>AddAsync 总调用次数（含命中已释放状态抛异常的场景）</summary>
-    public static int AddCallCount;
-
-    /// <summary>scope 存活期间 AddAsync 调用次数（即真实落库次数）</summary>
-    public static int AddCallsBeforeDispose;
-
-    /// <summary>scope 释放次数</summary>
-    public static int DisposeCount;
-
-    /// <summary>当前是否已释放（scope 释放后置 true）</summary>
-    private static bool _disposed;
-
-    /// <summary>重置探针静态计数（每用例开始前调用）</summary>
-    public static void Reset()
-    {
-        AddCallCount = 0;
-        AddCallsBeforeDispose = 0;
-        DisposeCount = 0;
-        _disposed = false;
-    }
-
-    /// <summary>
-    /// 记录保存调用；scope 已释放时抛 <see cref="ObjectDisposedException"/>，
-    /// 模拟默认 EfAuditingStore 持 DbContext 被 Dispose 后 AddAsync 的失败行为
-    /// </summary>
-    /// <param name="auditOperation">审计操作，本探针仅计数不做持久化</param>
-    /// <returns>已完成的任务</returns>
-    public Task AddAsync(AuditOperation auditOperation)
-    {
-        AddCallCount++;
-        if (_disposed)
-        {
-            throw new ObjectDisposedException(nameof(LifecycleProbeAuditingStore), "审计 scope 已释放");
-        }
-
-        AddCallsBeforeDispose++;
-        return Task.CompletedTask;
-    }
-
-    /// <summary>scope 释放回调：标记已释放并累计释放计数</summary>
-    public void Dispose()
-    {
-        _disposed = true;
-        DisposeCount++;
     }
 }

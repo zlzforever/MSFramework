@@ -66,8 +66,46 @@ public abstract class DbContextBase : DbContext
     protected DbContextBase(DbContextOptions options)
         : base(options)
     {
-        // _mediator = mediator;
-        // _session = session;
+        _options = options;
+    }
+
+    /// <summary>
+    /// 本上下文的 DbContextOptions（含按上下文挂载的 <see cref="DbContextSettings"/> 扩展）
+    /// </summary>
+    private readonly DbContextOptions _options;
+
+    /// <summary>
+    /// 解析当前上下文的 <see cref="DbContextSettings"/>：
+    /// 优先取本上下文 options 上挂载的扩展实例（<c>Load(settings)</c>/<c>AddOrUpdateExtension</c>，
+    /// 多上下文应用中各上下文各自的配置），未挂载时回退应用容器注册的单例
+    /// （单上下文宿主经 EF 内部提供器回退到应用服务提供器解析）。
+    /// <para>
+    /// 注意：DbContextSettings 不注册进 EF 内部服务容器（其 ApplyServices 有意留空）——
+    /// 按实例注册会使每个配置实例生成独立的内部服务提供器，随上下文数量线性增长。
+    /// 两处来源均未提供时返回 null（调用方决定是否视为配置错误）。
+    /// </para>
+    /// </summary>
+    internal DbContextSettings Settings
+    {
+        get
+        {
+            var settings = _options.FindExtension<DbContextSettings>();
+            if (settings != null)
+            {
+                return settings;
+            }
+
+            // 应用容器回退：EF 内部提供器对未注册服务会抛 InvalidOperationException（而非返回 null），
+            // 宿主完全未提供配置时吞掉该异常返回 null，由调用方决定错误呈现方式
+            try
+            {
+                return this.GetService<DbContextSettings>();
+            }
+            catch (InvalidOperationException)
+            {
+                return null;
+            }
+        }
     }
 
     // /// <summary>
@@ -92,7 +130,7 @@ public abstract class DbContextBase : DbContext
     /// </summary>
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
-        var settings = this.GetService<DbContextSettings>();
+        var settings = Settings;
         if (settings == null)
         {
             // 状态类错误用 InvalidOperationException：DbContextSettings 未注册不是方法参数问题，
@@ -184,8 +222,8 @@ public abstract class DbContextBase : DbContext
     /// 审计字段应用 <see cref="ApplyConcepts"/>、审计收集）。
     /// <para>
     /// 专用入口，适用于"保存的数据本身不会产生领域事件、也不应被审计"的场景——
-    /// 典型是审计存储（<see cref="Auditing.EfAuditingStore{TDbContext}"/>，经独立 scope 解析上下文，
-    /// ChangeTracker 只含审计实体）。
+    /// 典型是审计数据自身所在上下文（<see cref="AuditingOptions.ContextType"/> 绑定的
+    /// 上下文中 ChangeTracker 只含审计实体）。
     /// </para>
     /// <para>
     /// 使用约束：调用方须自行保证——上下文中没有待派发的领域事件（不会被派发）、
@@ -237,24 +275,32 @@ public abstract class DbContextBase : DbContext
         // 审计策略未命中的变更（如未实现任何审计接口的 Deleted 实体，即物理删除）
         // 不会翻转 changed 标记，导致该类变更被静默丢弃。
         ApplyConcepts();
+
+        // 审计操作在 SaveChanges 前附加到当前上下文，与业务变更一起提交。
+        var auditBatch = CollectAuditBatch();
+        if (auditBatch != null)
+        {
+            AttachAuditBatch(auditBatch.Value);
+        }
+
         if (!ChangeTracker.HasChanges())
         {
             return 0;
         }
 
-        // 审计批次"提交后追加"语义：提交前只生成局部批次快照，保存成功后才追加到审计操作——
-        // 保存失败（异常/乐观锁冲突等）时批次随局部变量丢弃，重试成功的批次才是提交历史。
-        // 旧实现先追加后保存，失败尝试会混入审计变更历史，请求最终成功时被伪装成已提交变更
-        var auditBatch = CollectAuditBatch();
-
-        var saved = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
-
-        if (auditBatch != null)
+        try
         {
-            auditBatch.Value.Operation.AddEntities(auditBatch.Value.Batch);
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
         }
+        catch
+        {
+            if (auditBatch != null)
+            {
+                DiscardAuditBatch(auditBatch.Value);
+            }
 
-        return saved;
+            throw;
+        }
     }
 
     /// <summary>
@@ -274,47 +320,53 @@ public abstract class DbContextBase : DbContext
 
         // "是否需要保存"与"审计字段是否应用"解耦（同 SaveChangesAsync，见其注释）
         ApplyConcepts();
+
+        // 事务型审计与业务同事务（同 SaveChangesAsync）
+        var auditBatch = CollectAuditBatch();
+        if (auditBatch != null)
+        {
+            AttachAuditBatch(auditBatch.Value);
+        }
+
         if (!ChangeTracker.HasChanges())
         {
             return 0;
         }
 
-        // 审计批次"提交后追加"语义（同 SaveChangesAsync）
-        var auditBatch = CollectAuditBatch();
-
-        var saved = base.SaveChanges(acceptAllChangesOnSuccess);
-
-        if (auditBatch != null)
+        try
         {
-            auditBatch.Value.Operation.AddEntities(auditBatch.Value.Batch);
+            return base.SaveChanges(acceptAllChangesOnSuccess);
         }
+        catch
+        {
+            if (auditBatch != null)
+            {
+                DiscardAuditBatch(auditBatch.Value);
+            }
 
-        return saved;
+            throw;
+        }
     }
 
     /// <summary>
-    /// 生成当前保存的审计批次快照（<b>不追加</b>到审计操作，追加动作由调用方在提交成功后执行）。
-    /// <para>
-    /// "提交后追加"设计：保存失败（异常/乐观锁冲突）时批次随本方法返回的局部值被丢弃，
-    /// 不得把失败尝试写入审计变更历史（否则请求最终成功时，失败尝试会被伪装成已提交变更）；
-    /// 也不以全局去重修复该问题——同一实体的多次合法变更历史必须完整保留。
-    /// </para>
+    /// 生成当前保存的审计批次快照。
     /// <para>
     /// 审计请求由 <see cref="AuditOperationContext"/>（AsyncLocal）随执行流承载，
     /// 与工作单元实现解耦：只要在执行流内调用保存（含绕过工作单元直接调用
     /// <see cref="SaveChangesAsync(bool, CancellationToken)"/> 的路径），且未越过
     /// 审计链路终点，即可被收集。
-    /// Value 为 null（无审计请求）时立即返回，仅一次 AsyncLocal 读取开销；
-    /// 每次保存先物化一个收集批次（实体值在此刻快照，不受后续提交状态变化影响），
-    /// 批次之间不共享收集状态，保证同一实体恢复旧值后再次变更仍完整保留。
+    /// Value 为 null（无审计请求）时立即返回；每次保存物化一个收集批次
+    /// （实体值在此刻快照，不受后续提交状态变化影响），批次之间不共享收集状态。
     /// </para>
     /// <para>
-    /// 已知限制（勿在后续 review 中重复提出）：显式事务（<c>Database.BeginTransaction</c>/
-    /// 环境事务）的<b>最终回滚</b>无法在此感知——SaveChanges 成功即追加审计，之后的事务回滚
-    /// 不会撤销审计记录；使用显式事务且可能回滚的场景请自行处理（如回滚时清空审计操作）。
+    /// 批次由 <see cref="AttachAuditBatch"/> 在提交前附加到同一上下文。
+    /// 批次为空时仍返回操作本身，以保留“无实体变更的写请求”审计记录。
+    /// </para>
+    /// <para>
+    /// 显式事务最终回滚时，审计和业务变更一起撤销。
     /// </para>
     /// </summary>
-    /// <returns>审计操作与其批次；无审计请求或批次为空时返回 null</returns>
+    /// <returns>审计操作与其批次；无审计请求时返回 null</returns>
     private (AuditOperation Operation, AuditEntity[] Batch)? CollectAuditBatch()
     {
         var auditOperation = AuditOperationContext.Value;
@@ -323,8 +375,73 @@ public abstract class DbContextBase : DbContext
             return null;
         }
 
-        var batch = GetAuditEntities().ToArray();
-        return batch.Length == 0 ? null : (auditOperation, batch);
+        var contextType = AuditOperationContext.ContextType;
+        if (contextType != null && contextType != GetType())
+        {
+            if (ChangeTracker.HasChanges())
+            {
+                throw new InvalidOperationException($"审计配置的上下文为 {contextType.Name}，无法与 {GetType().Name} 的业务变更同事务保存。");
+            }
+
+            return null;
+        }
+
+        return (auditOperation, GetAuditEntities().ToArray());
+    }
+
+    /// <summary>
+    /// 把审计操作附加到当前 DbContext，使其与业务变更在同一事务中提交。
+    /// </summary>
+    /// <param name="auditBatch">当前保存的审计操作与实体批次。</param>
+    /// <exception cref="InvalidOperationException">当前模型未映射完整审计实体。</exception>
+    private void AttachAuditBatch((AuditOperation Operation, AuditEntity[] Batch) auditBatch)
+    {
+        if (Model.FindEntityType(typeof(AuditOperation)) == null ||
+            Model.FindEntityType(typeof(AuditEntity)) == null ||
+            Model.FindEntityType(typeof(AuditProperty)) == null)
+        {
+            throw new InvalidOperationException("当前 DbContext 未映射完整审计模型，无法与业务变更同事务保存审计。");
+        }
+
+        var operation = auditBatch.Operation;
+        operation.AddEntities(auditBatch.Batch);
+        operation.End();
+
+        if (Entry(operation).State == EntityState.Detached)
+        {
+            Set<AuditOperation>().Add(operation);
+            return;
+        }
+
+        // 同一执行流内多次 SaveChanges：操作已跟踪，只附加新批次中的子实体。
+        foreach (var auditEntity in auditBatch.Batch)
+        {
+            if (Entry(auditEntity).State == EntityState.Detached)
+            {
+                Set<AuditEntity>().Add(auditEntity);
+            }
+        }
+    }
+
+    /// <summary>保存失败时移除本次审计快照，避免后续重新保存时重复记录。</summary>
+    /// <param name="auditBatch">本次保存附加的审计批次。</param>
+    private void DiscardAuditBatch((AuditOperation Operation, AuditEntity[] Batch) auditBatch)
+    {
+        foreach (var entity in auditBatch.Batch)
+        {
+            foreach (var property in entity.Properties.ToArray())
+            {
+                Entry(property).State = EntityState.Detached;
+            }
+
+            Entry(entity).State = EntityState.Detached;
+            auditBatch.Operation.Entities.Remove(entity);
+        }
+
+        if (Entry(auditBatch.Operation).State == EntityState.Added)
+        {
+            Entry(auditBatch.Operation).State = EntityState.Detached;
+        }
     }
 
     /// <summary>
@@ -428,6 +545,13 @@ public abstract class DbContextBase : DbContext
                 continue;
             }
 
+            if (property.PropertyInfo?.IsDefined(typeof(AuditRedactAttribute), true) == true ||
+                property.FieldInfo?.IsDefined(typeof(AuditRedactAttribute), true) == true)
+            {
+                originalValue = originalValue == null ? null : "[REDACTED]";
+                newValue = newValue == null ? null : "[REDACTED]";
+            }
+
             properties.Add(new AuditProperty(propertyName, propertyType, originalValue, newValue));
         }
 
@@ -461,6 +585,12 @@ public abstract class DbContextBase : DbContext
 
         var values = primaryKey.Properties.Select(p =>
         {
+            if (p.PropertyInfo?.IsDefined(typeof(AuditRedactAttribute), true) == true ||
+                p.FieldInfo?.IsDefined(typeof(AuditRedactAttribute), true) == true)
+            {
+                return "[REDACTED]";
+            }
+
             var propertyEntry = entry.Property(p.Name);
             return entry.State == EntityState.Deleted
                 ? propertyEntry.OriginalValue?.ToString()
@@ -495,8 +625,8 @@ public abstract class DbContextBase : DbContext
     /// <returns>最大派发轮数（配置值小于 1 时按 1 处理，保证至少派发一轮）</returns>
     private int GetMaxDomainEventDispatchRounds()
     {
-        var settings = this.GetService<DbContextSettings>();
-        var configured = settings?.MaxDomainEventDispatchRounds ?? DefaultMaxDomainEventDispatchRounds;
+        var settings = Settings;
+        var configured = settings.MaxDomainEventDispatchRounds ?? DefaultMaxDomainEventDispatchRounds;
         return configured < 1 ? DefaultMaxDomainEventDispatchRounds : configured;
     }
 
@@ -519,7 +649,7 @@ public abstract class DbContextBase : DbContext
     private async Task DispatchDomainEventsAsync(IMediator mediator, CancellationToken cancellationToken)
     {
         var maxRounds = GetMaxDomainEventDispatchRounds();
-        for (var round = 1; ; round++)
+        for (var round = 1;; round++)
         {
             var domainEvents = CollectDomainEvents();
             if (domainEvents.Count == 0)

@@ -51,6 +51,16 @@ public class EntityBaseScalarKeyTests
         }
     }
 
+    /// <summary>
+    /// 与 <see cref="StringIdEntity"/> 同主键的派生类型，用于验证实体相等性限制为同类型。
+    /// </summary>
+    public class DerivedStringIdEntity : StringIdEntity
+    {
+        public DerivedStringIdEntity(string id) : base(id)
+        {
+        }
+    }
+
     [Fact]
     public void StringKey_Equal_WhenSameValue()
     {
@@ -94,6 +104,16 @@ public class EntityBaseScalarKeyTests
         var another = new AnotherStringIdEntity("A1");
 
         Assert.False(entity.Equals(another));
+    }
+
+    [Fact]
+    public void StringKey_DerivedAndBase_WithSameId_AreNotEqual()
+    {
+        var baseEntity = new StringIdEntity("A1");
+        var derivedEntity = new DerivedStringIdEntity("A1");
+
+        Assert.False(baseEntity.Equals(derivedEntity));
+        Assert.False(derivedEntity.Equals(baseEntity));
     }
 
     [Fact]

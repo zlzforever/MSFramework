@@ -1,9 +1,7 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
@@ -37,6 +35,58 @@ public class FormFileTests : BaseTest, IDisposable
     {
         var stream = new MemoryStream(content);
         return new FormFile(stream, 0, stream.Length, "1", name);
+    }
+
+    private sealed class SingleOpenFormFile(byte[] content) : IFormFile
+    {
+        private readonly IFormFile _inner = CreateFormFile(content);
+        public int OpenCount { get; private set; }
+        public string ContentType => _inner.ContentType;
+        public string ContentDisposition => _inner.ContentDisposition;
+        public IHeaderDictionary Headers => _inner.Headers;
+        public long Length => _inner.Length;
+        public string Name => _inner.Name;
+        public string FileName => _inner.FileName;
+        public Stream OpenReadStream()
+        {
+            Assert.Equal(0, OpenCount++);
+            return new NonSeekableStream(_inner.OpenReadStream());
+        }
+
+        public void CopyTo(Stream target) => _inner.CopyTo(target);
+        public Task CopyToAsync(Stream target, System.Threading.CancellationToken cancellationToken = default)
+            => _inner.CopyToAsync(target, cancellationToken);
+    }
+
+    private sealed class NonSeekableStream(Stream inner) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, System.Threading.CancellationToken cancellationToken = default)
+            => inner.ReadAsync(buffer, cancellationToken);
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    [Fact]
+    public async Task SmallUploadReadsInputOnceAndPreservesContent()
+    {
+        var content = Encoding.UTF8.GetBytes($"single-read-{Guid.NewGuid()}");
+        var file = new SingleOpenFormFile(content);
+        var result = await file.SaveAsync();
+        Assert.Equal(1, file.OpenCount);
+        Assert.Equal(content, await File.ReadAllBytesAsync(ToAbsolute(result.Path)));
     }
 
     /// <summary>
@@ -225,7 +275,7 @@ public class FormFileTests : BaseTest, IDisposable
     }
 
     /// <summary>
-    ///     生成唯一临时目录路径（并登记回收），避免测试间缓存与文件系统状态互相干扰
+    ///     生成唯一临时目录路径（并登记回收），避免测试间文件系统状态互相干扰
     /// </summary>
     /// <returns>唯一临时目录完整路径</returns>
     private static string NewTempDirPath()
@@ -239,18 +289,6 @@ public class FormFileTests : BaseTest, IDisposable
     ///     本测试类产生的临时目录集合（测试结束后统一清理）
     /// </summary>
     private static readonly List<string> _tempDirPaths = new();
-
-    /// <summary>
-    ///     反射读取 FormFileExtensions 内部目录缓存，用于断言规范化后缓存键的唯一性
-    /// </summary>
-    /// <returns>目录缓存字典</returns>
-    private static ConcurrentDictionary<string, byte> ExistingDirCache()
-    {
-        var field = typeof(FormFileExtensions).GetField("ExistingDirCache",
-            BindingFlags.Static | BindingFlags.NonPublic);
-        Assert.NotNull(field);
-        return (ConcurrentDictionary<string, byte>)field.GetValue(null)!;
-    }
 
     /// <summary>
     ///     清理全部临时目录（xUnit 每用例结束调用），保证测试退出后不留文件系统残留
@@ -277,55 +315,63 @@ public class FormFileTests : BaseTest, IDisposable
     ///     空值校验：null 或纯空白路径必须抛出 ArgumentNullException
     /// </summary>
     [Fact]
-    public void EnsureDirectoryExistsCached_ThrowsOnNullOrWhitespace()
+    public void EnsureDirectoryExists_ThrowsOnNullOrWhitespace()
     {
-        Assert.Throws<ArgumentNullException>(() => FormFileExtensions.EnsureDirectoryExistsCached(null!));
-        Assert.Throws<ArgumentNullException>(() => FormFileExtensions.EnsureDirectoryExistsCached(string.Empty));
-        Assert.Throws<ArgumentNullException>(() => FormFileExtensions.EnsureDirectoryExistsCached("   "));
+        Assert.Throws<ArgumentNullException>(() => FormFileExtensions.EnsureDirectoryExists(null!));
+        Assert.Throws<ArgumentNullException>(() => FormFileExtensions.EnsureDirectoryExists(string.Empty));
+        Assert.Throws<ArgumentNullException>(() => FormFileExtensions.EnsureDirectoryExists("   "));
     }
 
     /// <summary>
-    ///     路径规范化：同一目录的不同写法（含冗余分隔符与 . 段）收敛为单一缓存键，目录只创建一次
+    ///     同一目录的不同路径写法只触发一次创建，创建时使用规范化的完整路径。
     /// </summary>
     [Fact]
-    public void EnsureDirectoryExistsCached_NormalizesPathAndCachesOnce()
+    public void EnsureDirectoryExists_NormalizesPathAndCreatesOnce()
     {
         var dir = NewTempDirPath();
-        // 两种写法规范化后指向同一完整路径：{dir}/sub 与 {dir}/./sub
-        var variantA = Path.Combine(dir, "sub");
-        var variantB = Path.Combine(dir, ".", "sub");
         var normalized = Path.GetFullPath(Path.Combine(dir, "sub"));
+        var createdPaths = new List<string>();
+        var original = FormFileExtensions.DirectoryCreator;
+        FormFileExtensions.DirectoryCreator = path =>
+        {
+            createdPaths.Add(path);
+            return Directory.CreateDirectory(path);
+        };
+        try
+        {
+            FormFileExtensions.EnsureDirectoryExists(Path.Combine(dir, ".", "sub"));
+            FormFileExtensions.EnsureDirectoryExists(normalized);
 
-        FormFileExtensions.EnsureDirectoryExistsCached(variantA);
-        FormFileExtensions.EnsureDirectoryExistsCached(variantB);
-
-        Assert.True(Directory.Exists(normalized));
-        // 缓存键唯一：该规范化路径在缓存中只出现一次（同一目录不同写法不再重复缓存）
-        Assert.Single(ExistingDirCache().Keys, key => key == normalized);
+            Assert.Equal(normalized, Assert.Single(createdPaths));
+            Assert.True(Directory.Exists(normalized));
+        }
+        finally
+        {
+            FormFileExtensions.DirectoryCreator = original;
+        }
     }
 
     /// <summary>
-    ///     已存在目录：重复调用无异常、无副作用，并写入缓存
+    ///     目录被外部删除后，下次调用会重建目录。
     /// </summary>
     [Fact]
-    public void EnsureDirectoryExistsCached_ExistingDirectoryIsIdempotentAndCached()
+    public void EnsureDirectoryExists_RecreatesDirectoryDeletedExternally()
     {
         var dir = NewTempDirPath();
-        Directory.CreateDirectory(dir);
+        FormFileExtensions.EnsureDirectoryExists(dir);
+        Directory.Delete(dir);
 
-        FormFileExtensions.EnsureDirectoryExistsCached(dir);
-        FormFileExtensions.EnsureDirectoryExistsCached(dir);
+        FormFileExtensions.EnsureDirectoryExists(dir);
 
         Assert.True(Directory.Exists(dir));
-        Assert.Contains(Path.GetFullPath(dir), ExistingDirCache().Keys);
     }
 
     /// <summary>
     ///     Windows 错误码路径：CreateDirectory 抛 HResult 低 16 位为 183（ERROR_ALREADY_EXISTS）的 IOException 时，
-    ///     视为目录已被他人创建而静默成功并缓存（模拟 Windows 跨进程并发竞态，且不依赖磁盘校验）
+    ///     视为目录已被他人创建（模拟 Windows 跨进程并发竞态，不依赖二次磁盘校验）。
     /// </summary>
     [Fact]
-    public void EnsureDirectoryExistsCached_WindowsError183IsSwallowedAndCached()
+    public void EnsureDirectoryExists_WindowsError183IsSwallowed()
     {
         var dir = NewTempDirPath();
         var originalDirectoryCreator = FormFileExtensions.DirectoryCreator;
@@ -339,10 +385,9 @@ public class FormFileTests : BaseTest, IDisposable
         FormFileExtensions.IsWindowsPlatform = () => true;
         try
         {
-            FormFileExtensions.EnsureDirectoryExistsCached(dir);
+            FormFileExtensions.EnsureDirectoryExists(dir);
 
-            // 错误码路径直接判定已存在：不抛异常且写入缓存（目录实际未创建，证明未走磁盘校验降级）
-            Assert.Contains(Path.GetFullPath(dir), ExistingDirCache().Keys);
+            // 模拟的创建操作未落盘，验证仅凭错误码即可返回。
             Assert.False(Directory.Exists(dir));
         }
         finally
@@ -353,28 +398,25 @@ public class FormFileTests : BaseTest, IDisposable
     }
 
     /// <summary>
-    ///     磁盘校验路径：CreateDirectory 抛非 183 IOException 但目录实际已存在时（并发下被他人创建），
-    ///     通过磁盘校验复用并缓存，不抛异常
+    ///     初次检查后其他请求建好了目录，创建抛出 IOException 时通过二次检查复用目录。
     /// </summary>
     [Fact]
-    public void EnsureDirectoryExistsCached_NonAlreadyExistsErrorWithExistingDirFallsBackToDiskCheck()
+    public void EnsureDirectoryExists_ConcurrentCreationFallsBackToDiskCheck()
     {
         var dir = NewTempDirPath();
-        Directory.CreateDirectory(dir);
         var originalDirectoryCreator = FormFileExtensions.DirectoryCreator;
         var originalIsWindows = FormFileExtensions.IsWindowsPlatform;
-        // 非 183 错误码（此处为访问拒绝语义），模拟 Windows 下其他 IO 错误；强制按非 Windows 平台判定走磁盘校验
-        FormFileExtensions.DirectoryCreator = _ => throw new IOException("simulated: access denied")
+        FormFileExtensions.DirectoryCreator = path =>
         {
-            HResult = unchecked((int)0x80070005)
+            Directory.CreateDirectory(path);
+            throw new IOException("simulated: concurrent directory creation");
         };
         FormFileExtensions.IsWindowsPlatform = () => false;
         try
         {
-            FormFileExtensions.EnsureDirectoryExistsCached(dir);
+            FormFileExtensions.EnsureDirectoryExists(dir);
 
             Assert.True(Directory.Exists(dir));
-            Assert.Contains(Path.GetFullPath(dir), ExistingDirCache().Keys);
         }
         finally
         {
@@ -385,10 +427,10 @@ public class FormFileTests : BaseTest, IDisposable
 
     /// <summary>
     ///     真实创建失败：CreateDirectory 抛非 183 IOException 且磁盘校验确认目录不存在时，
-    ///     重新抛出包含完整路径的 IOException，且不污染缓存
+    ///     重新抛出包含完整路径的 IOException，保留原始异常。
     /// </summary>
     [Fact]
-    public void EnsureDirectoryExistsCached_CreationFailureRethrowsWrappedWithPath()
+    public void EnsureDirectoryExists_CreationFailureRethrowsWrappedWithPath()
     {
         var dir = NewTempDirPath();
         var originalDirectoryCreator = FormFileExtensions.DirectoryCreator;
@@ -398,11 +440,10 @@ public class FormFileTests : BaseTest, IDisposable
         FormFileExtensions.IsWindowsPlatform = () => false;
         try
         {
-            var ex = Assert.Throws<IOException>(() => FormFileExtensions.EnsureDirectoryExistsCached(dir));
+            var ex = Assert.Throws<IOException>(() => FormFileExtensions.EnsureDirectoryExists(dir));
 
             Assert.Contains(Path.GetFullPath(dir), ex.Message);
             Assert.Same(inner, ex.InnerException);
-            Assert.DoesNotContain(Path.GetFullPath(dir), ExistingDirCache().Keys);
         }
         finally
         {
@@ -412,16 +453,16 @@ public class FormFileTests : BaseTest, IDisposable
     }
 
     /// <summary>
-    ///     并发创建：多个线程同时确保同一目录存在，全部成功且目录最终存在（缓存与 CreateDirectory 竞态均安全）
+    ///     并发创建：多个线程同时确保同一目录存在，全部成功且目录最终存在。
     /// </summary>
     [Fact]
-    public async Task EnsureDirectoryExistsCached_ConcurrentCallsAllSucceed()
+    public async Task EnsureDirectoryExists_ConcurrentCallsAllSucceed()
     {
         var dir = NewTempDirPath();
         const int count = 16;
 
         var tasks = Enumerable.Range(0, count)
-            .Select(_ => Task.Run(() => FormFileExtensions.EnsureDirectoryExistsCached(dir)))
+            .Select(_ => Task.Run(() => FormFileExtensions.EnsureDirectoryExists(dir)))
             .ToArray();
 
         await Task.WhenAll(tasks);

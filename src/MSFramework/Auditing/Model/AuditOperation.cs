@@ -130,6 +130,8 @@ public class AuditOperation : CreationAggregateRoot<string>, IAuditObject
     /// </summary>
     public int Elapsed { get; private set; }
 
+    private bool _ended;
+
     /// <summary>
     /// 跟踪标识
     /// </summary>
@@ -143,7 +145,7 @@ public class AuditOperation : CreationAggregateRoot<string>, IAuditObject
     /// <summary>
     /// 创建操作审计记录
     /// </summary>
-    /// <param name="url">请求路径</param>
+    /// <param name="path">请求路径</param>
     /// <param name="userAgent">用户代理</param>
     /// <param name="ip">客户端 IP 地址</param>
     /// <param name="deviceModel">设备型号</param>
@@ -157,11 +159,11 @@ public class AuditOperation : CreationAggregateRoot<string>, IAuditObject
     /// 那会把来源信息混入 HTTP 方法字段、污染审计查询语义；
     /// 应使用 <see cref="CreateForLocalEvent"/>，来源经 <see cref="Source"/> 字段承载
     /// </remarks>
-    public AuditOperation(string url, string userAgent, string ip, string deviceModel, string deviceId, decimal? latitude,
+    public AuditOperation(string path, string userAgent, string ip, string deviceModel, string deviceId, decimal? latitude,
         decimal? longitude, string traceId, string method) : this(ObjectId.GenerateNewId().ToString())
     {
         IP = ip;
-        Path = url;
+        Path = path;
         UserAgent = userAgent;
         DeviceModel = deviceModel;
         DeviceId = deviceId;
@@ -212,10 +214,17 @@ public class AuditOperation : CreationAggregateRoot<string>, IAuditObject
     }
 
     /// <summary>
-    /// 结束操作审计，记录结束时间和耗时
+    /// 结束操作审计，记录结束时间和耗时；重复调用幂等，保留首次结束时间，
+    /// 保证业务事务内保存的审计与提交后外部存储看到同一结束时间。
     /// </summary>
     public void End()
     {
+        if (_ended)
+        {
+            return;
+        }
+
+        _ended = true;
         EndTime = DateTimeOffset.Now;
         if (!CreationTime.HasValue)
         {
