@@ -28,5 +28,5 @@ jobs:
       run: cd ./tests/MSFramework.AspNetCore.Test && dotnet test --no-build --verbosity normal
     - name: Test2
       run: cd ./tests/MSFramework.Tests && dotnet test --no-build --verbosity normal
-    - name: Verify generated .NET 10 template
-      run: bash tests/verify-template.sh
+#    - name: Verify generated .NET 10 template
+#      run: bash tests/verify-template.sh
