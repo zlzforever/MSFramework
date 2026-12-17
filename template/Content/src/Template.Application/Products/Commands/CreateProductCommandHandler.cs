@@ -22,7 +22,7 @@ public class CreateProductCommandHandler(IProductRepository productRepository)
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
         var product = Product.Create(request.Name, request.Price, request.ProductType);
-        await productRepository.AddAsync(product);
+        await productRepository.AddAsync(product, cancellationToken);
         return product.Id;
     }
 }

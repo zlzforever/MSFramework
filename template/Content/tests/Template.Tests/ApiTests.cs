@@ -5,20 +5,23 @@ using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Json;
-using MicroserviceFramework.Common;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
 using MongoDB.Bson;
 using Template.API;
-using Template.Application.Products;
 using Template.Application.Products.Queries;
+using Template.Domain.Queries;
 using Template.Domain.Aggregates;
+using Template.Domain.Repositories;
+using Template.Infrastructure;
+using Template.Infrastructure.Queries;
 using Xunit;
 
 namespace Template.Tests;
@@ -102,6 +105,34 @@ public class ApiTests(ApiTestFactory factory) : IClassFixture<ApiTestFactory>
         Assert.True(jwtResponse.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden);
     }
 
+    /// <summary>框架发现生成的仓储，并为聚合标识和类别配置可持久化映射。</summary>
+    [Fact]
+    public void FrameworkResolvesRepositoryAndBuildsProductModel()
+    {
+        using var scope = factory.Services.CreateScope();
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<IProductRepository>());
+        var context = scope.ServiceProvider.GetRequiredService<TemplateDbContext>();
+        var entity = context.Model.FindEntityType(typeof(Product));
+        Assert.NotNull(entity);
+        Assert.NotNull(entity.FindProperty(nameof(Product.Id))?.GetTypeMapping().Converter);
+        Assert.NotNull(entity.FindProperty(nameof(Product.ProductType))?.GetTypeMapping().Converter);
+        var sql = context.Set<Product>().Where(product => product.Name.Contains("desk"))
+            .OrderBy(product => product.Id).Select(product => new { product.Id, product.ProductType }).ToQueryString();
+        Assert.Contains("SELECT", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("WHERE", sql, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>领域层与 EF 基础设施不引用应用层。</summary>
+    [Fact]
+    public void DomainAndInfrastructureDoNotDependOnApplication()
+    {
+        var applicationName = typeof(PagedProductQuery).Assembly.GetName().Name;
+        Assert.DoesNotContain(typeof(Product).Assembly.GetReferencedAssemblies(), assembly => assembly.Name == applicationName);
+        Assert.DoesNotContain(typeof(TemplateDbContext).Assembly.GetReferencedAssemblies(), assembly => assembly.Name == applicationName);
+        Assert.Equal(typeof(Product).Assembly, typeof(IProductQueries).Assembly);
+        Assert.Contains("Template.Infrastructure", typeof(ProductQueries).Assembly.GetName().Name);
+    }
+
     /// <summary>商品领域模型在脱离 MVC 时仍校验不变量。</summary>
     [Fact]
     public void ProductHasOfflineIdAndCreationEvent()
@@ -152,11 +183,13 @@ public class ApiTestFactory : WebApplicationFactory<Program>
 
     private sealed class StubProductQueries : IProductQueries
     {
-        /// <inheritdoc/>
-        public Task<ProductOut?> GetAsync(ObjectId id, CancellationToken cancellationToken) => Task.FromResult<ProductOut?>(null);
+        public Task<Product?> GetAsync(ObjectId id, CancellationToken cancellationToken = default) =>
+            Task.FromResult<Product?>(null);
 
-        /// <inheritdoc/>
-        public Task<PaginationResult<ProductOut>> PagedAsync(PagedProductQuery query, CancellationToken cancellationToken) =>
-            Task.FromResult(new PaginationResult<ProductOut>(query.Page, query.Limit, 0, []));
-    }
-}
+        public Task<int> CountAsync(string keyword, CancellationToken cancellationToken = default) =>
+            Task.FromResult(0);
+
+        public Task<IReadOnlyList<Product>> ListAsync(string keyword, int skip, int take,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<Product>>([]);
+    }}

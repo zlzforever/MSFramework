@@ -1,5 +1,4 @@
 using MicroserviceFramework.Ef;
-using Microsoft.Extensions.DependencyInjection;
 using Template.Infrastructure;
 
 namespace Template.API;

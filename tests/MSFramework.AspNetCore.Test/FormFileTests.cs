@@ -79,6 +79,57 @@ public class FormFileTests : BaseTest, IDisposable
         }
     }
 
+    private sealed class MisreportedFormFile : IFormFile
+    {
+        public string ContentType => "application/octet-stream";
+        public string ContentDisposition => "";
+        public IHeaderDictionary Headers => new HeaderDictionary();
+        public long Length => 1;
+        public string Name => "file";
+        public string FileName => "file.csv";
+        public Stream OpenReadStream() => new OversizedStream();
+        public void CopyTo(Stream target) => throw new NotSupportedException();
+        public Task CopyToAsync(Stream target, System.Threading.CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+    }
+
+    private sealed class OversizedStream : Stream
+    {
+        private long _remaining = FormFileExtensions.MaxFileLength + 1;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = (int)Math.Min(count, _remaining);
+            _remaining -= read;
+            return read;
+        }
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task RejectsStreamLargerThanDeclaredLengthLimit()
+    {
+        await Assert.ThrowsAsync<InvalidDataException>(() => new MisreportedFormFile().SaveAsync());
+    }
+
+    [Theory]
+    [InlineData("C:upload")]
+    [InlineData("../upload")]
+    [InlineData("CON")]
+    [InlineData("lpt1")]
+    [InlineData("upload.")]
+    public async Task RejectsUnsafeIntervalNames(string interval)
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => CreateFormFile([1]).SaveAsync(interval));
+    }
+
     [Fact]
     public async Task SmallUploadReadsInputOnceAndPreservesContent()
     {

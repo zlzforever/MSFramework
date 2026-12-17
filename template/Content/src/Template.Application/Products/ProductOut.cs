@@ -10,4 +10,9 @@ namespace Template.Application.Products;
 /// <param name="ProductType">商品类别，JSON 表示为枚举 Id。</param>
 /// <param name="CreationTime">创建时间，未提交的新对象可能为空。</param>
 public sealed record ProductOut(ObjectId Id, string Name, int Price, ProductType ProductType,
-    DateTimeOffset? CreationTime);
+    DateTimeOffset? CreationTime)
+{
+    /// <summary>从领域聚合生成 Application 层输出。</summary>
+    public static ProductOut From(Product product) =>
+        new(product.Id, product.Name, product.Price, product.ProductType, product.CreationTime);
+}

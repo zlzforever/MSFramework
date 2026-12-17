@@ -3,9 +3,9 @@ using MicroserviceFramework.AspNetCore;
 using MicroserviceFramework.Mediator;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Template.Application.Products.Events;
+using Template.API.EchoSystem.Events;
 
-namespace Template.API.Controllers;
+namespace Template.API.EchoSystem;
 
 /// <summary>Dapr 专用回调端点，与 JWT 业务控制器隔离，依赖官方 App API Token 认证策略。</summary>
 /// <param name="mediator">框架事件请求分发器。</param>
@@ -22,6 +22,6 @@ public class ProductEventsController(IMediator mediator) : ApiControllerBase
     /// <exception cref="OperationCanceledException">请求取消。</exception>
     [HttpPost("created")]
     [Topic("pubsub", "ProductCreated")]
-    public Task Created([FromBody] ProductCreatedIntegrationEvent @event, CancellationToken cancellationToken) =>
+    public Task Created([FromBody] ProductCreatedInputEvent @event, CancellationToken cancellationToken) =>
         mediator.SendAsync(@event, cancellationToken);
 }

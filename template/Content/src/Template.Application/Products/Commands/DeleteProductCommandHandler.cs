@@ -18,6 +18,6 @@ public class DeleteProductCommandHandler(IProductRepository productRepository)
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
-        await productRepository.DeleteAsync(request.Id);
+        await productRepository.DeleteAsync(request.Id, cancellationToken);
     }
 }

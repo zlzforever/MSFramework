@@ -7,6 +7,9 @@ namespace Template.Domain.Aggregates;
 /// <summary>商品聚合，负责名称、分单位价格和软删除，依赖框架领域基类与离线 ObjectId。</summary>
 public class Product : DeletionAggregateRoot
 {
+    // EF Core 物化时填充标识，业务代码通过 Create 生成标识。
+    private Product() : base(default) { }
+
     private Product(ObjectId id) : base(id) { }
 
     /// <summary>商品名称，去除首尾空白后为 1 至 100 字符。</summary>

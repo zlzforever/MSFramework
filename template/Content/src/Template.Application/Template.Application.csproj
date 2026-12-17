@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <PackageReference Include="Dapr.AspNetCore" />
     <ProjectReference Include="../Template.Domain/Template.Domain.csproj" />
   </ItemGroup>
 </Project>

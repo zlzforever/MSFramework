@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <PackageReference Include="MSFramework" />
+    <PackageReference Include="Dapper"/>
     <PackageReference Include="MSFramework.Analyzers" PrivateAssets="all" />
   </ItemGroup>
 </Project>

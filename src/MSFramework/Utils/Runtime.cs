@@ -7,7 +7,6 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using Microsoft.Extensions.DependencyModel;
-using Microsoft.Extensions.Logging;
 
 namespace MicroserviceFramework.Utils;
 
@@ -93,16 +92,8 @@ public static class Runtime
                         var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, $"{lib.Name}.dll");
                         if (File.Exists(path))
                         {
-                            try
-                            {
-                                assembly = AppDomain.CurrentDomain.Load(new AssemblyName(lib.Name));
-                                loadedAssemblies.TryAdd(lib.Name, assembly);
-                            }
-                            catch (Exception ex)
-                            {
-                                // 单个程序集加载失败不影响应用启动，记录日志后跳过
-                                Defaults.Logger?.LogWarning(ex, "程序集加载失败，已跳过: {AssemblyName}", lib.Name);
-                            }
+                            assembly = AppDomain.CurrentDomain.Load(new AssemblyName(lib.Name));
+                            loadedAssemblies.TryAdd(lib.Name, assembly);
                         }
                     }
 
@@ -141,16 +132,8 @@ public static class Runtime
                         continue;
                     }
 
-                    try
-                    {
-                        var assembly = AppDomain.CurrentDomain.Load(AssemblyName.GetAssemblyName(file));
-                        dict.TryAdd(name, assembly);
-                    }
-                    catch (Exception ex)
-                    {
-                        // 损坏或依赖缺失的 dll 仅跳过并记录日志，保证应用正常启动
-                        Defaults.Logger?.LogWarning(ex, "程序集加载失败，已跳过: {File}", file);
-                    }
+                    var assembly = AppDomain.CurrentDomain.Load(AssemblyName.GetAssemblyName(file));
+                    dict.TryAdd(name, assembly);
                 }
 
                 assemblies.AddRange(dict.Values.Where(x => x != null));
@@ -177,7 +160,7 @@ public static class Runtime
     /// 获取项目程序集，排除所有的系统程序集(Microsoft.***、System.***等)、Nuget下载包。
     /// 未加载时先触发一次加载，返回结果永不为 null
     /// </summary>
-    /// <returns>业务程序集集合；加载失败时可能为空集合</returns>
+    /// <returns>业务程序集集合；没有匹配程序集时可能为空集合</returns>
     public static FrozenSet<Assembly> GetAllAssemblies()
     {
         Load();
@@ -188,7 +171,7 @@ public static class Runtime
     /// 获取所有已加载的程序集类型。
     /// 未加载时先触发一次加载，返回结果永不为 null
     /// </summary>
-    /// <returns>所有已加载的程序集类型集合；加载失败时可能为空集合</returns>
+    /// <returns>所有已加载的程序集类型集合；没有匹配程序集时可能为空集合</returns>
     public static FrozenSet<Type> GetAllTypes()
     {
         Load();

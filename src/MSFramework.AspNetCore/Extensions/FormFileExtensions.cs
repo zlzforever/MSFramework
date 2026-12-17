@@ -152,12 +152,9 @@ public static class FormFileExtensions
         ArgumentNullException.ThrowIfNull(formFile);
         ArgumentException.ThrowIfNullOrWhiteSpace(interval);
 
-        // 已知限制（勿在后续 review 中重复提出）：本校验只拦截 ../、/、\\，
-        // 未覆盖 Windows 盘符相对路径（如 "C:upload" 经 Path.Combine 会脱离存储根）与
-        // 保留设备名（CON/NUL 等）——本项目不面向 Windows Server 部署（Linux 容器），
-        // 该限制可接受；若未来需要面向 Windows 宿主，请改为白名单校验
-        // （仅允许 ASCII 字母/数字/'-'/'_'）
-        if (interval.Contains("..") || interval.Contains('/') || interval.Contains('\\'))
+        // 单个可移植目录名，排除 Windows 驱动器、设备名及路径分隔符。
+        if (interval.Length > 255 || !System.Linq.Enumerable.All(interval, c =>
+                char.IsAsciiLetterOrDigit(c) || c is '-' or '_') || IsReservedWindowsName(interval))
         {
             throw new ArgumentException("Invalid interval path", nameof(interval));
         }
@@ -180,32 +177,35 @@ public static class FormFileExtensions
         await using var stream = formFile.OpenReadStream();
         await using var buffered = formFile.Length <= MaxBufferedFileLength ? new MemoryStream() : null;
         var canUseBuffer = buffered != null;
-        string md5;
-        if (buffered == null)
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+        var chunk = new byte[64 * 1024];
+        long totalRead = 0;
+        int read;
+        while ((read = await stream.ReadAsync(chunk)) != 0)
         {
-            md5 = await Utils.Cryptography.ComputeMD5Async(stream);
-        }
-        else
-        {
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
-            var chunk = new byte[64 * 1024];
-            int read;
-            while ((read = await stream.ReadAsync(chunk)) != 0)
+            totalRead += read;
+            if (totalRead > MaxFileLength)
             {
-                hash.AppendData(chunk, 0, read);
-                if (canUseBuffer && buffered.Length + read <= MaxBufferedFileLength)
-                {
-                    await buffered.WriteAsync(chunk.AsMemory(0, read));
-                }
-                else
-                {
-                    // Do not trust a custom IFormFile's declared length to bound memory.
-                    canUseBuffer = false;
-                }
+                throw new InvalidDataException($"文件大小超过 {MaxFileLength}");
             }
 
-            md5 = Convert.ToHexString(hash.GetHashAndReset());
+            hash.AppendData(chunk, 0, read);
+            if (canUseBuffer && totalRead <= MaxBufferedFileLength)
+            {
+                await buffered.WriteAsync(chunk.AsMemory(0, read));
+            }
+            else
+            {
+                canUseBuffer = false;
+            }
         }
+
+        if (totalRead == 0)
+        {
+            throw new InvalidDataException("文件为空");
+        }
+
+        var md5 = Convert.ToHexString(hash.GetHashAndReset());
         var level1 = md5[..2];
         var level2 = md5.Substring(2, 2);
         var fileName = $"{md5}{extension}";
@@ -245,14 +245,14 @@ public static class FormFileExtensions
                     {
                         // MD5 计算已消费流内容，回到起始位置以便重新写入
                         stream.Seek(0, SeekOrigin.Begin);
-                        await stream.CopyToAsync(outStream);
+                        await CopyWithLimitAsync(stream, outStream);
                     }
                     else
                     {
                         // 非可寻址流无法回退位置，重新打开读取流（IFormFile 每次调用可重新打开）
                         // 以保证写出完整内容，而非 0 字节空文件
                         await using var reopenedStream = formFile.OpenReadStream();
-                        await reopenedStream.CopyToAsync(outStream);
+                        await CopyWithLimitAsync(reopenedStream, outStream);
                     }
                 }
 
@@ -284,6 +284,38 @@ public static class FormFileExtensions
         var dedupeLinkRelativePath = Path.Combine("oss", level1, level2, fileName);
 
         return new SaveResult { Name = formFile.FileName, Path = intervalPath, PhysicalPath = dedupeLinkRelativePath };
+    }
+
+    private static bool IsReservedWindowsName(string name)
+    {
+        if (name.Equals("CON", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("PRN", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("AUX", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("NUL", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return name.Length == 4 && (name.StartsWith("COM", StringComparison.OrdinalIgnoreCase) ||
+                                    name.StartsWith("LPT", StringComparison.OrdinalIgnoreCase)) &&
+               name[3] is >= '1' and <= '9';
+    }
+
+    private static async Task CopyWithLimitAsync(Stream source, Stream destination)
+    {
+        var buffer = new byte[64 * 1024];
+        long total = 0;
+        int read;
+        while ((read = await source.ReadAsync(buffer)) != 0)
+        {
+            total += read;
+            if (total > MaxFileLength)
+            {
+                throw new InvalidDataException($"文件大小超过 {MaxFileLength}");
+            }
+
+            await destination.WriteAsync(buffer.AsMemory(0, read));
+        }
     }
 
     /// <summary>

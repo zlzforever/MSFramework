@@ -12,11 +12,10 @@ namespace Template.API.Controllers;
 
 /// <summary>商品业务端点，依赖应用层命令和读取契约，统一要求 JWT Api 策略。</summary>
 /// <param name="mediator">框架命令与查询分发器。</param>
-/// <param name="queries">商品只读查询契约。</param>
 [ApiController]
 [Route("api/v1.0/products")]
 [Authorize(Policy = "Api")]
-public class ProductController(IMediator mediator, IProductQueries queries) : ApiControllerBase
+public class ProductController(IMediator mediator) : ApiControllerBase
 {
     /// <summary>按查询字符串分页读取商品。</summary>
     /// <param name="query">经模型验证的分页条件。</param>
@@ -36,7 +35,7 @@ public class ProductController(IMediator mediator, IProductQueries queries) : Ap
     [HttpGet("{id}")]
     public async Task<ActionResult<ProductOut>> Get([FromRoute] ObjectId id, CancellationToken cancellationToken)
     {
-        var product = await queries.GetAsync(id, cancellationToken);
+        var product = await mediator.SendAsync(new GetProductQuery(id), cancellationToken);
         return product == null ? NotFound() : Ok(product);
     }
 

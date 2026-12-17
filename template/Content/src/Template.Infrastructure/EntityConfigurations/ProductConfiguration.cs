@@ -1,5 +1,4 @@
 using MicroserviceFramework.Ef;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Template.Domain.Aggregates;
 
@@ -14,6 +13,9 @@ public class ProductConfiguration : EntityTypeConfigurationBase<Product, Templat
     public override void Configure(EntityTypeBuilder<Product> builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        // 显式声明复杂 CLR 类型，使框架约定能为其配置值转换器。
+        builder.Property(product => product.Id);
+        builder.Property(product => product.ProductType);
         builder.Property(product => product.Name).IsRequired().HasMaxLength(100);
         builder.Property(product => product.Price).IsRequired();
         // 枚举转换与审计字段由当前框架约定自动补齐，不调用已废弃的配置扩展。

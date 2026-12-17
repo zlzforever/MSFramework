@@ -1,38 +1,36 @@
-using MicroserviceFramework.Common;
-using MicroserviceFramework.Linq.Expression;
 using Microsoft.EntityFrameworkCore;
 using MongoDB.Bson;
-using Template.Application.Products;
-using Template.Application.Products.Queries;
 using Template.Domain.Aggregates;
+using Template.Domain.Queries;
 
 namespace Template.Infrastructure.Queries;
 
-/// <summary>使用当前作用域上下文执行只读投影、软删除过滤和数据库分页，不加载聚合导航。</summary>
-/// <param name="context">主上下文，与请求作用域一致。</param>
+/// <summary>商品查询的 EF 实现。查询使用无跟踪实体，Application 负责映射为输出 DTO。</summary>
 public class ProductQueries(TemplateDbContext context) : IProductQueries
 {
-    /// <inheritdoc/>
-    public Task<ProductOut?> GetAsync(ObjectId id, CancellationToken cancellationToken) =>
-        Project(context.Set<Product>().Where(product => product.Id == id))
-            .FirstOrDefaultAsync(cancellationToken);
+    /// <inheritdoc />
+    public Task<Product?> GetAsync(ObjectId id, CancellationToken cancellationToken = default) =>
+        Query(string.Empty).FirstOrDefaultAsync(product => product.Id == id, cancellationToken);
 
-    /// <inheritdoc/>
-    public Task<PaginationResult<ProductOut>> PagedAsync(PagedProductQuery query, CancellationToken cancellationToken)
+    /// <inheritdoc />
+    public Task<int> CountAsync(string keyword, CancellationToken cancellationToken = default) =>
+        Query(keyword).CountAsync(cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<Product>> ListAsync(string keyword, int skip, int take,
+        CancellationToken cancellationToken = default) =>
+        await Query(keyword)
+            .OrderByDescending(product => product.CreationTime)
+            .ThenBy(product => product.Id)
+            .Skip(skip).Take(take)
+            .ToListAsync(cancellationToken);
+
+    private IQueryable<Product> Query(string keyword)
     {
-        ArgumentNullException.ThrowIfNull(query);
-        var products = context.Set<Product>().AsQueryable();
-        var keyword = query.Keyword?.Trim();
-        if (!string.IsNullOrEmpty(keyword))
-        {
-            products = products.Where(product => product.Name.Contains(keyword));
-        }
-
-        return Project(products.OrderByDescending(product => product.CreationTime).ThenBy(product => product.Id))
-            .PagedQueryAsync(query.Page, query.Limit, cancellationToken);
+        var products = context.Set<Product>().AsNoTracking();
+        keyword = keyword.Trim();
+        return string.IsNullOrEmpty(keyword)
+            ? products
+            : products.Where(product => product.Name.Contains(keyword));
     }
-
-    private static IQueryable<ProductOut> Project(IQueryable<Product> products) =>
-        products.AsNoTracking().Select(product => new ProductOut(product.Id, product.Name, product.Price,
-            product.ProductType, product.CreationTime));
 }
