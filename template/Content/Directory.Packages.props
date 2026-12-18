@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
-    <MSFrameworkVersion>0.15.5-beta04</MSFrameworkVersion>
+    <MSFrameworkVersion>0.15.5-beta05</MSFrameworkVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="MSFramework" Version="$(MSFrameworkVersion)" />
