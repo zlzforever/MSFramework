@@ -113,11 +113,6 @@ public static class JsonPropertyBuilderExtensions
         }
 
         var serializer = Defaults.JsonSerializer;
-        if (serializer is not IUtf8JsonSerializer)
-        {
-            return serializer.Serialize<object>(left) == serializer.Serialize<object>(right);
-        }
-
         using var stream = new PooledJsonStream();
         serializer.Serialize<object>(stream, left);
         stream.BeginComparison();
@@ -140,11 +135,6 @@ public static class JsonPropertyBuilderExtensions
         }
 
         var serializer = Defaults.JsonSerializer;
-        if (serializer is not IUtf8JsonSerializer)
-        {
-            return serializer.Serialize<object>(instance).GetHashCode();
-        }
-
         using var stream = new JsonHashStream();
         serializer.Serialize<object>(stream, instance);
         return stream.GetHashCodeValue();
@@ -158,15 +148,10 @@ public static class JsonPropertyBuilderExtensions
         }
 
         var serializer = Defaults.JsonSerializer;
-        if (serializer is not IUtf8JsonSerializer utf8Serializer)
-        {
-            return (TProperty)serializer.Deserialize(serializer.Serialize<object>(instance), fieldType);
-        }
-
         // 直接从池化缓冲区读取独立快照，避免先构造 UTF-16 字符串再转回 UTF-8。
         using var stream = new PooledJsonStream();
         serializer.Serialize<object>(stream, instance);
-        return (TProperty)utf8Serializer.DeserializeUtf8Bytes(stream.WrittenBytes, fieldType);
+        return (TProperty)serializer.DeserializeUtf8Bytes(stream.WrittenBytes, fieldType);
     }
 
     private sealed class JsonHashStream : JsonWriteStream

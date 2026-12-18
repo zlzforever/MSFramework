@@ -10,7 +10,7 @@ namespace MicroserviceFramework.Serialization.Newtonsoft;
 /// <summary>
 ///     基于 Newtonsoft.Json 的 JSON 序列化器实现，支持 ObjectId 和 Enumeration 类型转换
 /// </summary>
-public class NewtonsoftJsonSerializer : IUtf8JsonSerializer
+public class NewtonsoftJsonSerializer : IJsonSerializer
 {
     private readonly JsonSerializerSettings _settings;
 

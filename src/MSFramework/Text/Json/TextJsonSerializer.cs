@@ -10,7 +10,7 @@ namespace MicroserviceFramework.Text.Json;
 /// 基于 <see cref="System.Text.Json"/> 的 JSON 序列化实现
 /// </summary>
 /// <param name="options">JSON 序列化选项</param>
-public class TextJsonSerializer(JsonSerializerOptions options) : IUtf8JsonSerializer
+public class TextJsonSerializer(JsonSerializerOptions options) : IJsonSerializer
 {
     /// <summary>
     /// 创建默认的 JSON 序列化选项，预配置内建转换器
@@ -29,10 +29,10 @@ public class TextJsonSerializer(JsonSerializerOptions options) : IUtf8JsonSerial
     }
 
     /// <summary>
-    /// 创建默认的 <see cref="IUtf8JsonSerializer"/> 实例
+    /// 创建默认的 <see cref="IJsonSerializer"/> 实例
     /// </summary>
     /// <returns>JSON 序列化器实例</returns>
-    public static IUtf8JsonSerializer Create()
+    public static IJsonSerializer Create()
     {
         var options = CreateDefaultOptions();
 
