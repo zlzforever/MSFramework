@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
+using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.Extensions.Logging;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure.Internal;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Migrations;
@@ -17,12 +18,14 @@ namespace MicroserviceFramework.Ef.PostgreSql;
 /// </summary>
 /// <param name="dependencies">迁移 SQL 生成器依赖</param>
 /// <param name="npgsqlSingletonOptions">Npgsql 单例选项</param>
+/// <param name="querySqlGeneratorFactory">查询 SQL 生成器工厂</param>
 public class MigrationsSqlGenerator(
     MigrationsSqlGeneratorDependencies dependencies,
 #pragma warning disable EF1001
-    INpgsqlSingletonOptions npgsqlSingletonOptions)
+    INpgsqlSingletonOptions npgsqlSingletonOptions,
+    IQuerySqlGeneratorFactory querySqlGeneratorFactory)
 #pragma warning restore EF1001
-    : NpgsqlMigrationsSqlGenerator(dependencies, npgsqlSingletonOptions)
+    : NpgsqlMigrationsSqlGenerator(dependencies, npgsqlSingletonOptions, querySqlGeneratorFactory)
 {
     /// <summary>
     /// 各 DbContext 的"迁移不生成外键"开关（按上下文类型隔离的进程级映射）：

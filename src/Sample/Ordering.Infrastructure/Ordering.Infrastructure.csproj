@@ -1,26 +1,19 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
 <!--    <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>-->
 <!--    <CompilerGeneratedFilesOutputPath>Generated\Repositories</CompilerGeneratedFilesOutputPath>-->
-    <!-- 明确指定要使用的Roslyn编译器版本 -->
-    <RoslynCompilerVersion>4.14.0</RoslynCompilerVersion>
   </PropertyGroup>
   <ItemGroup>
-    <!-- 添加对特定版本编译器的引用 -->
-    <PackageReference Include="Dapper" Version="2.1.86" />
-    <PackageReference Include="Microsoft.Net.Compilers.Toolset" Version="5.6.0" PrivateAssets="all" />
+    <PackageReference Include="Dapper" />
     <ProjectReference Include="..\..\MSFramework.Ef\MSFramework.Ef.csproj"/>
     <ProjectReference Include="..\..\MSFramework.Ef.MySql\MSFramework.Ef.MySql.csproj"/>
     <ProjectReference Include="..\..\MSFramework.Ef.PostgreSql\MSFramework.Ef.PostgreSql.csproj"/>
     <ProjectReference Include="..\..\MSFramework.Ef.Analyzers\MSFramework.Ef.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\Ordering.Domain\Ordering.Domain.csproj"/>
-  </ItemGroup>
-  <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.10" />
   </ItemGroup>
   <ItemGroup>
     <Folder Include="Migrations\" />

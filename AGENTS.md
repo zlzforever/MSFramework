@@ -24,7 +24,7 @@
 
 ## Gotchas
 
-- Each `src/*` csproj explicitly imports `../../package.props` (net10.0, packaging, `LangVersion latest`) and `../../version.props`. A new framework project must do the same. There is no central package management in the framework — NuGet versions are pinned per-csproj.
+- Each `src/*` csproj explicitly imports `../../package.props` (net10.0, packaging, `LangVersion latest`) and `../../version.props`. A new framework project must do the same. NuGet versions are managed centrally in the root `Directory.Packages.props`; csproj files only declare `PackageReference` without `Version`. The template has its own `template/Content/Directory.Packages.props` for scaffolded apps.
 - The two source-generator projects (`MSFramework.Analyzers`, `MSFramework.Ef.Analyzers`) target `netstandard2.0`, not net10.0.
 - `MSFramework.Ef.Design` is an empty shell kept only for NuGet continuity — do not add code to it.
 - Own mediator, not MediatR: requests derive from `MicroserviceFramework.Mediator.Request`/`Request<TResponse>`; handlers implement `IRequestHandler<...>` with `HandleAsync` (not `Handle`).

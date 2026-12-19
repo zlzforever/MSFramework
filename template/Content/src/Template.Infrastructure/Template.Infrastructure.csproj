@@ -3,7 +3,6 @@
     <PackageReference Include="MSFramework.Ef.MySql"/>
     <PackageReference Include="MSFramework.Ef.Analyzers" PrivateAssets="all"/>
     <PackageReference Include="MSFramework.Ef.PostgreSql"/>
-    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL.NetTopologySuite"/>
     <ProjectReference Include="../Template.Domain/Template.Domain.csproj"/>
   </ItemGroup>
 </Project>

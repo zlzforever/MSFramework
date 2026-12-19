@@ -21,7 +21,7 @@ if version != template_version:
 PY
 
 dotnet build "$ROOT/MSFramework.sln" -c Release --verbosity minimal
-for project in MSFramework MSFramework.AspNetCore MSFramework.Ef MSFramework.Ef.MySql MSFramework.Analyzers MSFramework.Ef.Analyzers; do
+for project in MSFramework MSFramework.AspNetCore MSFramework.Ef MSFramework.Ef.MySql MSFramework.Ef.PostgreSql MSFramework.Analyzers MSFramework.Ef.Analyzers; do
     dotnet pack "$ROOT/src/$project/$project.csproj" -c Release --no-build -o "$WORK/feed" --verbosity minimal
 done
 dotnet pack "$ROOT/template/MSFramework.API.Template.csproj" -c Release -o "$WORK/feed" --verbosity minimal
